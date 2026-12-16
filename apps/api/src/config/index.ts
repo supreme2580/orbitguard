@@ -70,15 +70,23 @@ let cachedEnv: Env | null = null;
 export function getEnv(): Env {
   if (cachedEnv) return cachedEnv;
 
-  // In test mode, provide defaults for optional secrets so tests can run without real values
+  // In test mode, provide defaults for optional secrets so tests can run without real values.
+  // The .env.example placeholders are treated as unset so a fresh checkout
+  // (cp .env.example .env) passes the suite without editing anything.
   const env = { ...process.env };
+  const PLACEHOLDER_SECRET = 'REPLACE_WITH_DEDICATED_TESTNET_SECRET';
+  const PLACEHOLDER_SESSION = 'REPLACE_WITH_RANDOM_LONG_SECRET';
   if (process.env.NODE_ENV === 'test') {
-    if (!env.STELLAR_SECRET_KEY) {
+    if (!env.STELLAR_SECRET_KEY || env.STELLAR_SECRET_KEY === PLACEHOLDER_SECRET) {
       env.STELLAR_SECRET_KEY = 'SAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWH';
     }
-    if (!env.SESSION_SECRET) {
+    if (!env.SESSION_SECRET || env.SESSION_SECRET === PLACEHOLDER_SESSION) {
       env.SESSION_SECRET = 'test-session-secret-at-least-32-chars-long';
     }
+  } else if (env.STELLAR_SECRET_KEY === PLACEHOLDER_SECRET) {
+    console.warn(
+      '⚠️  STELLAR_SECRET_KEY is still the .env.example placeholder. Run `pnpm rotate:testnet` to create a funded testnet identity.'
+    );
   }
 
   const parsed = EnvSchema.safeParse(env);
