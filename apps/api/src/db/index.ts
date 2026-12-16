@@ -45,12 +45,21 @@ export function nowISO(): string {
   return new Date().toISOString();
 }
 
-// Transaction helper for async application code.
-// better-sqlite3 transactions are synchronous and cannot contain async callbacks,
-// so transaction boundaries are managed explicitly around the awaited operation.
-export async function withTransaction<T>(
+// ============================================================================
+// Transaction helper
+// ============================================================================
+
+// better-sqlite3 uses ONE synchronous connection. Drizzle query promises
+// execute at await time, so two concurrent async hooks can interleave
+// BEGIN/COMMIT on the same connection ("cannot start a transaction within a
+// transaction"). Serialize every transaction process-wide: only one outer
+// transaction runs at a time, which also makes budget reservations atomic
+// against concurrent purchases.
+let transactionQueue: Promise<unknown> = Promise.resolve();
+
+async function withTransactionInner<T>(
   fn: (tx: typeof db) => Promise<T>,
-  retries = 3
+  retries: number
 ): Promise<T> {
   let lastError: Error | undefined;
 
@@ -88,6 +97,25 @@ export async function withTransaction<T>(
   }
 
   throw lastError;
+}
+
+// Transaction helper for async application code.
+// better-sqlite3 transactions are synchronous and cannot contain async callbacks,
+// so transaction boundaries are managed explicitly around the awaited operation.
+export async function withTransaction<T>(
+  fn: (tx: typeof db) => Promise<T>,
+  retries = 3
+): Promise<T> {
+  const run = transactionQueue.then(
+    () => withTransactionInner(fn, retries),
+    () => withTransactionInner(fn, retries)
+  );
+  // Keep the queue alive regardless of this transaction's outcome.
+  transactionQueue = run.then(
+    () => undefined,
+    () => undefined
+  );
+  return run;
 }
 
 // Health check

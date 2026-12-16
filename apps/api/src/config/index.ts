@@ -41,11 +41,17 @@ const EnvSchema = z.object({
   STELLAR_RPC_URL: z.string().url().default('https://soroban-testnet.stellar.org'),
   STELLAR_HORIZON_URL: z.string().url().default('https://horizon-testnet.stellar.org'),
 
-  // x402
-  X402_FACILITATOR_URL: z.string().url().default('https://x402.org/facilitator'),
-
-  // XLM402
-  XLM402_BASE_URL: z.string().url().default('https://xlm402.com'),
+  // x402 marketplace: Rail402 hosted Testnet facilitator + Bazaar discovery.
+  // The facilitator origin is NOT a payment recipient; sellers are discovered
+  // through the Bazaar and approved explicitly per mission.
+  RAIL402_TESTNET_BASE_URL: z.string().url().default('https://testnet.rail402.dev'),
+  RAIL402_NETWORK: z.literal(STELLAR_TESTNET_NETWORK).default(STELLAR_TESTNET_NETWORK),
+  RAIL402_ASSET: z
+    .string()
+    .regex(/^C[A-Z0-9]{55}$/)
+    .default('CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA'),
+  /** Documented public demo seller origin (used for UI hints and validation only). */
+  RAIL402_DEMO_SELLER_ORIGIN: z.string().url().default('https://demo.rail402.dev'),
 
   // Optional LLM adapter
   LLM_BASE_URL: optionalString,
@@ -109,8 +115,10 @@ export const config = {
   get stellarSecretKey() { return getEnv().STELLAR_SECRET_KEY || ''; },
   get stellarRpcUrl() { return getEnv().STELLAR_RPC_URL; },
   get stellarHorizonUrl() { return getEnv().STELLAR_HORIZON_URL; },
-  get x402FacilitatorUrl() { return getEnv().X402_FACILITATOR_URL; },
-  get xlm402BaseUrl() { return getEnv().XLM402_BASE_URL; },
+  get rail402BaseUrl() { return getEnv().RAIL402_TESTNET_BASE_URL; },
+  get rail402Network() { return getEnv().RAIL402_NETWORK; },
+  get rail402Asset() { return getEnv().RAIL402_ASSET; },
+  get rail402DemoSellerOrigin() { return getEnv().RAIL402_DEMO_SELLER_ORIGIN; },
   get llmBaseUrl() { return getEnv().LLM_BASE_URL; },
   get llmApiKey() { return getEnv().LLM_API_KEY; },
   get llmModel() { return getEnv().LLM_MODEL; },

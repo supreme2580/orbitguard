@@ -22,13 +22,18 @@ export const missions = sqliteTable('missions', {
   id: text('id').primaryKey(),
   name: text('name').notNull(),
   goal: text('goal').notNull(),
-  category: text('category').notNull(),
   status: text('status').notNull(),
   totalBudgetUnits: integer('total_budget_units').notNull(),
   maxPerRequestUnits: integer('max_per_request_units').notNull(),
   spentUnits: integer('spent_units').notNull().default(0),
   reservedUnits: integer('reserved_units').notNull().default(0),
-  maxArticles: integer('max_articles').notNull(),
+  maxPurchases: integer('max_purchases').notNull().default(3),
+  /**
+   * Explicit owner approval to purchase from listings whose trust level is
+   * only `settled` (weakest Bazaar classification). Without this flag,
+   * settled-only listings are denied by the payment policy.
+   */
+  allowSettledListings: integer('allow_settled_listings', { mode: 'boolean' }).notNull().default(false),
   expiresAt: text('expires_at').notNull(),
   createdAt: text('created_at').notNull(),
   approvedAt: text('approved_at'),
@@ -58,11 +63,26 @@ export const missionsRelations = relations(missions, ({ many, one }) => ({
 export const missionServices = sqliteTable('mission_services', {
   id: text('id').primaryKey(),
   missionId: text('mission_id').notNull().references(() => missions.id, { onDelete: 'cascade' }),
+  /** Stable slug from Bazaar discovery, e.g. "weather", "air_quality". */
   serviceKey: text('service_key').notNull(),
   httpMethod: text('http_method').notNull(),
+  /** Canonical resource URL (or MCP endpoint) for this service. */
   routeTemplate: text('route_template').notNull(),
+  resourceType: text('resource_type').notNull().default('http'),
+  toolName: text('tool_name'),
+  /** Bazaar trust classification as supplied: settled | origin_verified | domain_verified. */
+  trust: text('trust').notNull(),
+  /** Listed price in atomic USDC base units at selection time (challenge re-verifies). */
+  priceUnits: integer('price_units').notNull(),
+  payTo: text('pay_to').notNull(),
+  sellerOwner: text('seller_owner').notNull(),
+  listingId: text('listing_id').notNull(),
+  /** Owner-supplied call parameters (e.g. {"city": "Lagos"}), JSON string. */
+  params: text('params').notNull().default('{}'),
   enabled: integer('enabled', { mode: 'boolean' }).notNull().default(true),
   maxCalls: integer('max_calls').notNull(),
+  /** Set for providers whose requests fetch owner-supplied URLs (domain approval applies). */
+  requiresUrlApproval: integer('requires_url_approval', { mode: 'boolean' }).notNull().default(false),
 }, (table) => ({
   missionIdx: index('mission_services_mission_idx').on(table.missionId),
 }));

@@ -160,7 +160,7 @@ export const securityHeaders = {
     "style-src 'self' 'unsafe-inline'",
     "img-src 'self' data: https:",
     "font-src 'self' data:",
-    "connect-src 'self' https://xlm402.com https://x402.org https://soroban-testnet.stellar.org https://horizon-testnet.stellar.org",
+    "connect-src 'self' https://testnet.rail402.dev https://demo.rail402.dev https://soroban-testnet.stellar.org https://horizon-testnet.stellar.org",
     "frame-ancestors 'none'",
   ].join('; '),
 };

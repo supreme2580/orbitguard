@@ -1,18 +1,34 @@
 /**
- * OrbitGuard Agent Service
- * 
- * Implements the mission-scoped research agent workflow.
- * The agent has NO direct access to payments, secrets, or arbitrary HTTP.
- * All paid requests go through the guarded payment client.
+ * OrbitGuard Procurement Agent
+ *
+ * Executes an approved mission by purchasing each owner-selected marketplace
+ * service through the guarded x402 client and turning the purchased data into
+ * a cited report with an itemized payment receipt.
+ *
+ * The agent has NO direct access to payments, secrets, or arbitrary HTTP:
+ * every paid request goes through executeGuardedPayment(), which enforces the
+ * mission policy BEFORE the Stellar signer is invoked. The agent is therefore
+ * provider-agnostic — it purchases whatever services the owner approved for
+ * the mission (discovered from the marketplace Bazaar), not a hardcoded list.
+ *
+ * Failure semantics (mirrors the payment state machine):
+ * - PolicyDeniedError  -> purchase denied pre-signing; mission FAILED, denial
+ *                         recorded in the audit trail. No further purchases.
+ * - PaymentStatusUncertainError -> settlement ambiguous; reservation retained;
+ *                         mission FAILED with UNCERTAIN note. Never retried.
+ * - Any other error    -> mission FAILED with the error recorded.
  */
 
 import { db, generateId, nowISO } from '../../db';
 import * as schema from '../../db/schema';
-import { eq, and } from 'drizzle-orm';
-import { xlm402Provider } from '../xlm402';
-import { PolicyDeniedError } from '../x402';
-import type { NewsHeadline, ScrapedArticle, NewsCategory, MissionStatus } from '@orbitguard/shared';
-
+import { eq } from 'drizzle-orm';
+import {
+  executeGuardedPayment,
+  PolicyDeniedError,
+  PaymentStatusUncertainError,
+} from '../x402';
+import type { MissionStatus } from '@orbitguard/shared';
+import { formatUSDC } from '@orbitguard/shared';
 
 // ============================================================================
 // Types
@@ -22,9 +38,6 @@ export interface MissionContext {
   id: string;
   name: string;
   goal: string;
-  category: NewsCategory;
-  maxArticles: number;
-  requireDomainApproval: boolean;
   status: MissionStatus;
 }
 
@@ -35,439 +48,441 @@ export interface AgentRunResult {
   paymentAttemptIds: string[];
 }
 
-export interface ArticleSelection {
-  url: string;
-  title: string;
-  sourceDomain: string;
-  publishedAt?: string;
-  excerpt?: string;
-  selectionReason: string;
-  estimatedCostUsdc: string;
+interface PurchasedResource {
+  serviceKey: string;
+  resourceUrl: string;
+  httpMethod: string;
+  data: unknown;
+  paymentAttemptId: string;
+  amountUnits: number;
+  transactionHash: string | null;
+  chainVerified: boolean | null;
 }
 
 // ============================================================================
-// Agent Workflow
+// Request building (per service type)
+// ============================================================================
+
+interface BuiltRequest {
+  httpMethod: 'GET' | 'POST';
+  resourceUrl: string;
+  body?: unknown;
+}
+
+/**
+ * Build the concrete HTTP request for a mission service row.
+ * - http GET:  owner params become query parameters.
+ * - http POST: owner params become the JSON body.
+ * - mcp:       owner params become JSON-RPC tools/call arguments.
+ */
+function buildRequest(row: {
+  resourceType: string;
+  httpMethod: string;
+  routeTemplate: string;
+  toolName: string | null;
+  serviceKey: string;
+  params: string;
+}): BuiltRequest {
+  let params: Record<string, string> = {};
+  try {
+    const parsed: unknown = JSON.parse(row.params || '{}');
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      params = parsed as Record<string, string>;
+    }
+  } catch {
+    params = {};
+  }
+
+  if (row.resourceType === 'mcp') {
+    return {
+      httpMethod: 'POST',
+      resourceUrl: row.routeTemplate,
+      body: {
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'tools/call',
+        params: { name: row.toolName ?? row.serviceKey, arguments: params },
+      },
+    };
+  }
+
+  if (row.httpMethod === 'POST') {
+    return { httpMethod: 'POST', resourceUrl: row.routeTemplate, body: params };
+  }
+
+  const entries = Object.entries(params).filter(([, v]) => v !== undefined && v !== '');
+  if (entries.length === 0) {
+    return { httpMethod: 'GET', resourceUrl: row.routeTemplate };
+  }
+  const qs = new URLSearchParams(Object.fromEntries(entries)).toString();
+  const joiner = row.routeTemplate.includes('?') ? '&' : '?';
+  return { httpMethod: 'GET', resourceUrl: `${row.routeTemplate}${joiner}${qs}` };
+}
+
+// ============================================================================
+// Agent workflow
 // ============================================================================
 
 /**
- * Execute the full research mission workflow
- * This is the main entry point called from the API route
+ * Execute the full procurement mission workflow.
+ * Main entry point called from the API route after owner approval.
  */
 export async function executeMission(missionId: string): Promise<AgentRunResult> {
   const paymentAttemptIds: string[] = [];
   const runId = generateId();
-  
-  // Create agent run record
+
   await db.insert(schema.agentRuns).values({
     id: runId,
     missionId,
     status: 'RUNNING',
     startedAt: nowISO(),
-    agentMode: 'extractive', // Default, can be overridden if LLM configured
+    agentMode: 'extractive',
     errorCode: null,
   });
-  
-  try {
-    // Step 1: Get mission context
-    const mission = await getMissionContext(missionId);
-    if (!mission) throw new Error('Mission not found');
-    
-    // Step 2: Fetch technology headlines (PAID)
-    const { headlines, paymentAttemptId: newsPaymentId } = await xlm402Provider.fetchHeadlines(
-      missionId,
-      mission.category
-    );
-    paymentAttemptIds.push(newsPaymentId);
-    
-    if (headlines.length === 0) {
-      throw new Error('No headlines returned from news service');
-    }
-    
-    // Log headlines received
-    await logEvent(missionId, runId, 'HEADLINES_RECEIVED', 'SUCCESS', 
-      `Received ${headlines.length} headlines`, { count: headlines.length });
-    
-    // Step 3: Select articles for extraction
-    const candidates = selectArticleCandidates(headlines, mission.goal, mission.maxArticles);
-    
-    // Step 4: If domain approval required, pause for owner approval
-    if (mission.requireDomainApproval) {
-      await db.update(schema.missions)
-        .set({ status: 'AWAITING_SOURCE_APPROVAL' })
-        .where(eq(schema.missions.id, missionId));
-      
-      // The agent pauses here - the frontend will call approveSources
-      // This function returns and the mission waits for approval
-      await logEvent(missionId, runId, 'AWAITING_SOURCE_APPROVAL', 'PENDING',
-        'Waiting for owner to approve article sources', { candidates: candidates.length });
-      
-      return {
-        success: true,
-        paymentAttemptIds,
-      };
-    }
-    
-    // Step 5: Extract approved articles (PAID)
-    const approvedArticles = await extractApprovedArticles(missionId, candidates);
-    paymentAttemptIds.push(...approvedArticles.map(a => a.paymentAttemptId));
-    
-    // Step 6: Generate research brief
-    const reportId = await generateReport(missionId, runId, mission, headlines, approvedArticles);
-    
-    // Step 7: Complete mission
-    await db.update(schema.missions)
-      .set({
-        status: 'COMPLETED',
-        completedAt: nowISO(),
-        reportId,
-      })
-      .where(eq(schema.missions.id, missionId));
-    
-    await db.update(schema.agentRuns)
-      .set({
-        status: 'COMPLETED',
-        endedAt: nowISO(),
-      })
-      .where(eq(schema.agentRuns.id, runId));
-    
-    await logEvent(missionId, runId, 'MISSION_COMPLETED', 'SUCCESS',
-      'Research mission completed successfully', { reportId });
-    
-    return { success: true, reportId, paymentAttemptIds };
-    
-  } catch (error) {
-    await db.update(schema.agentRuns)
-      .set({
-        status: 'FAILED',
-        endedAt: nowISO(),
-        errorCode: error instanceof Error ? error.message : 'UNKNOWN_ERROR',
-      })
-      .where(eq(schema.agentRuns.id, runId));
-    
-    await logEvent(missionId, runId, 'MISSION_FAILED', 'ERROR',
-      `Mission failed: ${error instanceof Error ? error.message : 'Unknown error'}`);
-    
-    return { success: false, error: error instanceof Error ? error.message : 'Unknown error', paymentAttemptIds };
-  }
-}
 
-/**
- * Resume mission after source approval
- */
-export async function resumeMissionAfterApproval(missionId: string, runId: string): Promise<AgentRunResult> {
-  const paymentAttemptIds: string[] = [];
-  
   try {
-    const mission = await getMissionContext(missionId);
-    if (!mission) throw new Error('Mission not found');
-    
-    // Get approved domains
-    const approvedDomains = await db.query.approvedDomains.findMany({
-      where: and(
-        eq(schema.approvedDomains.missionId, missionId),
-        eq(schema.approvedDomains.active, true)
-      ),
+    const mission = await db.query.missions.findFirst({
+      where: eq(schema.missions.id, missionId),
+      with: { services: true },
     });
-    
-    // Fetch headlines again (or use cached)
-    const { headlines } = await xlm402Provider.fetchHeadlines(missionId, mission.category);
-    
-    // Select candidates from approved domains
-    const candidates = selectArticleCandidates(headlines, mission.goal, mission.maxArticles)
-      .filter(c => approvedDomains.some(d => c.sourceDomain === d.hostname || c.url.startsWith(`https://${d.hostname}`)));
-    
-    // Extract approved articles
-    const approvedArticles = await extractApprovedArticles(missionId, candidates);
-    paymentAttemptIds.push(...approvedArticles.map(a => a.paymentAttemptId));
-    
-    // Generate report
-    const reportId = await generateReport(missionId, runId, mission, headlines, approvedArticles);
-    
-    // Complete mission
-    await db.update(schema.missions)
-      .set({
-        status: 'COMPLETED',
-        completedAt: nowISO(),
-        reportId,
-      })
+    if (!mission) throw new Error('Mission not found');
+    if (mission.status !== 'APPROVED' && mission.status !== 'RUNNING') {
+      throw new Error(`Mission status ${mission.status} cannot run`);
+    }
+
+    const services = mission.services.filter((s) => s.enabled);
+    if (services.length === 0) {
+      throw new Error('Mission has no enabled services');
+    }
+
+    await db
+      .update(schema.missions)
+      .set({ status: 'RUNNING', startedAt: mission.startedAt ?? nowISO() })
       .where(eq(schema.missions.id, missionId));
-    
-    await db.update(schema.agentRuns)
-      .set({
-        status: 'COMPLETED',
-        endedAt: nowISO(),
-      })
+
+    await logEvent(
+      missionId,
+      runId,
+      'MISSION_STARTED',
+      'SUCCESS',
+      `Procuring ${services.length} approved service(s)`,
+      { services: services.map((s) => s.serviceKey) }
+    );
+
+    const purchased: PurchasedResource[] = [];
+
+    for (const svc of services) {
+      const req = buildRequest(svc);
+      const requestId = generateId();
+
+      await logEvent(
+        missionId,
+        runId,
+        'SERVICE_PURCHASE_START',
+        'PENDING',
+        `Purchasing ${svc.serviceKey} from ${svc.routeTemplate}`
+      );
+
+      let result;
+      try {
+        result = await executeGuardedPayment({
+          missionId,
+          requestId,
+          serviceKey: svc.serviceKey,
+          httpMethod: req.httpMethod,
+          resourceUrl: req.resourceUrl,
+          body: req.body,
+        });
+      } catch (error) {
+        if (error instanceof PolicyDeniedError) {
+          // Policy denied BEFORE signing: no payment, no signing. Record and stop.
+          await logEvent(
+            missionId,
+            runId,
+            'PAYMENT_DENIED',
+            'DENIED',
+            `Purchase of ${svc.serviceKey} denied by policy: ${error.code}`,
+            { denialCode: error.code, paymentAttemptId: error.paymentAttemptId }
+          );
+          await failMission(missionId, runId, `Policy denied purchase of ${svc.serviceKey} (${error.code})`);
+          return {
+            success: false,
+            error: `Policy denied purchase of ${svc.serviceKey}: ${error.code}`,
+            paymentAttemptIds,
+          };
+        }
+        if (error instanceof PaymentStatusUncertainError) {
+          await logEvent(
+            missionId,
+            runId,
+            'PAYMENT_UNCERTAIN',
+            'UNCERTAIN',
+            `Settlement for ${svc.serviceKey} could not be verified; reservation retained`,
+            { paymentAttemptId: error.paymentAttemptId }
+          );
+          await failMission(missionId, runId, `Settlement uncertain for ${svc.serviceKey}; reservation retained`);
+          return {
+            success: false,
+            error: 'Payment outcome uncertain; reservation retained (see activity ledger)',
+            paymentAttemptIds,
+          };
+        }
+        throw error;
+      }
+
+      if (!result.success) {
+        await logEvent(
+          missionId,
+          runId,
+          'SERVICE_PURCHASE_FAILED',
+          'FAILED',
+          `Purchase of ${svc.serviceKey} failed: ${result.error ?? 'unknown'}`
+        );
+        throw new Error(result.error ?? `Purchase of ${svc.serviceKey} failed`);
+      }
+
+      paymentAttemptIds.push(result.paymentAttemptId);
+
+      // Read the settled attempt for the receipt (amount + chain evidence).
+      const attempt = await db.query.paymentAttempts.findFirst({
+        where: eq(schema.paymentAttempts.id, result.paymentAttemptId),
+      });
+
+      purchased.push({
+        serviceKey: svc.serviceKey,
+        resourceUrl: req.resourceUrl,
+        httpMethod: req.httpMethod,
+        data: result.responseData,
+        paymentAttemptId: result.paymentAttemptId,
+        amountUnits: attempt?.amountUnits ?? 0,
+        transactionHash: result.transactionHash ?? attempt?.transactionHash ?? null,
+        chainVerified: attempt?.chainVerified ?? null,
+      });
+
+      await logEvent(
+        missionId,
+        runId,
+        'SERVICE_PURCHASED',
+        'SUCCESS',
+        `Purchased ${svc.serviceKey} for ${formatUSDC(attempt?.amountUnits ?? 0)} USDC`,
+        {
+          paymentAttemptId: result.paymentAttemptId,
+          transactionHash: result.transactionHash ?? null,
+        }
+      );
+    }
+
+    // Generate the deliverable + itemized receipts
+    const reportId = await generateProcurementReport(missionId, runId, mission, purchased);
+
+    await db
+      .update(schema.missions)
+      .set({ status: 'COMPLETED', completedAt: nowISO(), reportId })
+      .where(eq(schema.missions.id, missionId));
+
+    await db
+      .update(schema.agentRuns)
+      .set({ status: 'COMPLETED', endedAt: nowISO() })
       .where(eq(schema.agentRuns.id, runId));
-    
-    await logEvent(missionId, runId, 'MISSION_COMPLETED', 'SUCCESS',
-      'Research mission completed after source approval', { reportId });
-    
+
+    await logEvent(
+      missionId,
+      runId,
+      'MISSION_COMPLETED',
+      'SUCCESS',
+      `Mission completed with ${purchased.length} purchased resource(s)`,
+      { reportId }
+    );
+
     return { success: true, reportId, paymentAttemptIds };
-    
   } catch (error) {
-    await db.update(schema.agentRuns)
-      .set({
-        status: 'FAILED',
-        endedAt: nowISO(),
-        errorCode: error instanceof Error ? error.message : 'UNKNOWN_ERROR',
-      })
-      .where(eq(schema.agentRuns.id, runId));
-    
-    return { success: false, error: error instanceof Error ? error.message : 'Unknown error', paymentAttemptIds };
+    await failMission(
+      missionId,
+      runId,
+      error instanceof Error ? error.message : 'Unknown error'
+    );
+    return {
+      success: false,
+      error: error instanceof Error ? error.message : 'Unknown error',
+      paymentAttemptIds,
+    };
   }
 }
 
 /**
- * Get mission context for agent
+ * Resume a mission that paused for owner domain approval.
+ * Closes the paused run and re-executes with the (now approved) domains.
  */
-async function getMissionContext(missionId: string): Promise<MissionContext | null> {
+export async function resumeMissionAfterApproval(
+  missionId: string,
+  runId: string
+): Promise<AgentRunResult> {
   const mission = await db.query.missions.findFirst({
     where: eq(schema.missions.id, missionId),
   });
-  
-  if (!mission) return null;
-  
-  return {
-    id: mission.id,
-    name: mission.name,
-    goal: mission.goal,
-    category: mission.category as NewsCategory,
-    maxArticles: mission.maxArticles,
-    requireDomainApproval: true, // Default for MVP
-    status: mission.status as MissionStatus,
-  };
-}
-
-/**
- * Select article candidates using deterministic scoring
- * Can be enhanced with LLM later
- */
-function selectArticleCandidates(
-  headlines: NewsHeadline[],
-  goal: string,
-  maxArticles: number
-): ArticleSelection[] {
-  const goalLower = goal.toLowerCase();
-  const keywords = extractKeywords(goalLower);
-  
-  const scored = headlines.map(h => {
-    let score = 0;
-    const titleLower = h.title.toLowerCase();
-    const excerptLower = (h.excerpt || '').toLowerCase();
-    const sourceLower = h.source.toLowerCase();
-    
-    // Score based on keyword matches
-    for (const kw of keywords) {
-      if (titleLower.includes(kw)) score += 3;
-      if (excerptLower.includes(kw)) score += 2;
-      if (sourceLower.includes(kw)) score += 1;
-    }
-    
-    // Boost for recent articles (if date available)
-    if (h.publishedAt) {
-      const hoursAgo = (Date.now() - new Date(h.publishedAt).getTime()) / (1000 * 60 * 60);
-      if (hoursAgo < 24) score += 2;
-      else if (hoursAgo < 168) score += 1; // within a week
-    }
-    
-    // Extract domain
-    let sourceDomain = '';
-    try {
-      sourceDomain = new URL(h.url).hostname;
-    } catch {
-      sourceDomain = h.source;
-    }
-    
-    return {
-      url: h.url,
-      title: h.title,
-      sourceDomain,
-      publishedAt: h.publishedAt,
-      excerpt: h.excerpt,
-      selectionReason: `Relevance score: ${score} (keywords: ${keywords.join(', ')})`,
-      estimatedCostUsdc: '0.03',
-      score,
-    };
-  });
-  
-  // Sort by score descending, take top N
-  return scored
-    .sort((a, b) => b.score - a.score)
-    .slice(0, maxArticles);
-}
-
-function extractKeywords(text: string): string[] {
-  // Simple keyword extraction - remove common words
-  const stopWords = new Set(['the', 'a', 'an', 'and', 'or', 'but', 'in', 'on', 'at', 'to', 'for', 'of', 'with', 'by', 'from', 'about', 'into', 'through', 'during', 'before', 'after', 'above', 'below', 'between', 'among', 'find', 'latest', 'important', 'developments', 'inspect', 'relevant', 'original', 'articles', 'prepare', 'concise', 'evidence', 'based', 'briefing', 'highlight', 'key', 'why', 'they', 'matter', 'include', 'source', 'links']);
-  
-  return text
-    .split(/\s+/)
-    .map(w => w.replace(/[^a-z]/g, ''))
-    .filter(w => w.length > 2 && !stopWords.has(w))
-    .slice(0, 10);
-}
-
-/**
- * Extract approved articles (paid scrape calls)
- */
-async function extractApprovedArticles(
-  missionId: string,
-  candidates: ArticleSelection[]
-): Promise<Array<{ article: ScrapedArticle; paymentAttemptId: string }>> {
-  const results = [];
-  
-  for (const candidate of candidates) {
-    try {
-      const { article, paymentAttemptId } = await xlm402Provider.scrapeArticle(
-        missionId,
-        candidate.url
-      );
-      
-      results.push({ article, paymentAttemptId });
-      
-      await logEvent(missionId, null, 'ARTICLE_EXTRACTED', 'SUCCESS',
-        `Extracted: ${candidate.title}`, { url: candidate.url, domain: candidate.sourceDomain });
-      
-    } catch (error) {
-      // If policy denied, it's a PolicyDeniedError - don't retry
-      if (error instanceof PolicyDeniedError) {
-        await logEvent(missionId, null, 'ARTICLE_EXTRACTION_DENIED', 'DENIED',
-          `Extraction denied: ${error.message}`, { url: candidate.url });
-        continue;
-      }
-      
-      // Other errors - log but continue
-      await logEvent(missionId, null, 'ARTICLE_EXTRACTION_FAILED', 'ERROR',
-        `Extraction failed: ${error instanceof Error ? error.message : 'Unknown'}`, { url: candidate.url });
-    }
+  if (!mission) {
+    return { success: false, error: 'Mission not found', paymentAttemptIds: [] };
   }
-  
-  return results;
+
+  await db
+    .update(schema.agentRuns)
+    .set({ status: 'COMPLETED', endedAt: nowISO() })
+    .where(eq(schema.agentRuns.id, runId));
+
+  await db
+    .update(schema.missions)
+    .set({ status: 'APPROVED' })
+    .where(eq(schema.missions.id, missionId));
+
+  await logEvent(missionId, runId, 'MISSION_RESUMED', 'SUCCESS', 'Resumed after source approval');
+
+  return executeMission(missionId);
 }
 
-/**
- * Generate research brief from purchased content
- */
-async function generateReport(
+// ============================================================================
+// Failure handling
+// ============================================================================
+
+async function failMission(missionId: string, runId: string, reason: string): Promise<void> {
+  await db
+    .update(schema.agentRuns)
+    .set({ status: 'FAILED', endedAt: nowISO(), errorCode: reason.slice(0, 200) })
+    .where(eq(schema.agentRuns.id, runId));
+
+  await db
+    .update(schema.missions)
+    .set({ status: 'FAILED' })
+    .where(eq(schema.missions.id, missionId));
+
+  await logEvent(missionId, runId, 'MISSION_FAILED', 'ERROR', reason);
+}
+
+// ============================================================================
+// Report generation
+// ============================================================================
+
+async function generateProcurementReport(
   missionId: string,
   runId: string,
-  mission: MissionContext,
-  headlines: NewsHeadline[],
-  articles: Array<{ article: ScrapedArticle; paymentAttemptId: string }>
+  mission: { id: string; name: string; goal: string; totalBudgetUnits: number; spentUnits: number; reservedUnits: number },
+  purchased: PurchasedResource[]
 ): Promise<string> {
   const reportId = generateId();
-  const now = new Date().toISOString();
-  
-  // Build report content
-  const executiveSummary = generateExecutiveSummary(mission.goal, headlines, articles);
-  const keyDevelopments = generateKeyDevelopments(articles);
-  const whyItMatters = generateWhyItMatters(mission.goal, articles);
-  const sources = generateSources(headlines, articles);
-  const bodyMarkdown = buildReportMarkdown(executiveSummary, keyDevelopments, whyItMatters, sources);
-  
-  // Save report
+  const createdAt = nowISO();
+
+  const sources = purchased.map((p, i) => {
+    let domain = 'unknown';
+    try {
+      domain = new URL(p.resourceUrl).hostname;
+    } catch {
+      // keep fallback
+    }
+    return {
+      id: `src-${i + 1}`,
+      title: `${p.serviceKey} purchased resource`,
+      url: p.resourceUrl,
+      sourceDomain: domain,
+      citationIds: [],
+    };
+  });
+
+  const lines: string[] = [];
+  lines.push(`# ${mission.name}`);
+  lines.push('');
+  lines.push(
+    `_Prepared by the OrbitGuard procurement agent at ${createdAt}. Every resource below was purchased with Stellar Testnet USDC via x402; each settlement transaction is verifiable on-chain._`
+  );
+  lines.push('');
+  lines.push('## Mission');
+  lines.push('');
+  lines.push(mission.goal);
+  lines.push('');
+  lines.push('## Purchased resources');
+
+  purchased.forEach((p, i) => {
+    lines.push('');
+    lines.push(`### ${i + 1}. ${p.serviceKey}`);
+    lines.push('');
+    lines.push(`- **Resource:** \`${p.resourceUrl}\``);
+    lines.push(`- **Method:** ${p.httpMethod}`);
+    lines.push(`- **Price paid:** ${formatUSDC(p.amountUnits)} USDC (Stellar Testnet)`);
+    lines.push(
+      p.transactionHash
+        ? `- **Settlement transaction:** [\`${p.transactionHash}\`](https://stellar.expert/explorer/testnet/tx/${p.transactionHash})${p.chainVerified ? ' (verified on-chain)' : ''}`
+        : '- **Settlement transaction:** pending verification'
+    );
+    lines.push('');
+    lines.push('```json');
+    lines.push(truncateJson(p.data));
+    lines.push('```');
+  });
+
+  lines.push('');
+  lines.push('## Itemized receipts');
+  lines.push('');
+  lines.push('| # | Service | Amount (USDC) | Payment attempt | Transaction |');
+  lines.push('|---|---------|---------------|-----------------|-------------|');
+  purchased.forEach((p, i) => {
+    lines.push(
+      `| ${i + 1} | ${p.serviceKey} | ${formatUSDC(p.amountUnits)} | \`${p.paymentAttemptId.slice(0, 8)}…\` | ${p.transactionHash ? `\`${p.transactionHash.slice(0, 10)}…\`` : '—'} |`
+    );
+  });
+
+  const available =
+    mission.totalBudgetUnits - mission.spentUnits - mission.reservedUnits;
+  lines.push('');
+  lines.push('## Budget');
+  lines.push('');
+  lines.push(`- Total budget: ${formatUSDC(mission.totalBudgetUnits)} USDC`);
+  lines.push(`- Spent: ${formatUSDC(mission.spentUnits)} USDC`);
+  lines.push(`- Reserved (unconsumed): ${formatUSDC(mission.reservedUnits)} USDC`);
+  lines.push(`- Remaining: ${formatUSDC(available)} USDC`);
+  lines.push('');
+
+  const summary = purchased
+    .map((p) => `${p.serviceKey}: ${summarize(p.data)}`)
+    .join(' · ');
+
   await db.insert(schema.reports).values({
     id: reportId,
     missionId,
     title: mission.name,
-    summary: executiveSummary,
-    bodyMarkdown,
+    summary: summary.slice(0, 500),
+    bodyMarkdown: lines.join('\n'),
     sources: JSON.stringify(sources),
     agentMode: 'extractive',
-    createdAt: now,
+    createdAt,
   });
-  
-  // Update mission with report ID
-  await db.update(schema.missions)
-    .set({ reportId })
-    .where(eq(schema.missions.id, missionId));
-  
-  await logEvent(missionId, runId, 'REPORT_GENERATED', 'SUCCESS',
-    'Research report generated', { reportId, articleCount: articles.length });
-  
+
+  void runId; // run is referenced via events, not the report row
   return reportId;
 }
 
-function generateExecutiveSummary(goal: string, headlines: NewsHeadline[], articles: Array<{ article: ScrapedArticle }>): string {
-  const count = articles.length;
-  const sources = new Set(articles.map(a => a.article.metadata?.['source'] || 'Unknown')).size;
-  
-  return `This brief analyzes ${count} technology articles from ${sources} sources to address: "${goal}". 
-  Key developments were identified from paid API extractions, each verified with auditable Stellar Testnet payments.`;
-}
-
-function generateKeyDevelopments(articles: Array<{ article: ScrapedArticle }>): string[] {
-  const developments: string[] = [];
-  
-  for (const { article } of articles) {
-    // Extract first few sentences as key development
-    const sentences = article.content.split(/[.!?]+/).filter(s => s.trim().length > 20);
-    if (sentences.length > 0) {
-      developments.push(`${article.title}: ${sentences.slice(0, 2).join('. ').trim()}.`);
-    }
+function truncateJson(data: unknown, maxChars = 4000): string {
+  let text: string;
+  try {
+    text = JSON.stringify(data, null, 2) ?? 'null';
+  } catch {
+    text = String(data);
   }
-  
-  return developments.length > 0 ? developments : ['No significant developments extracted.'];
+  if (text.length <= maxChars) return text;
+  return `${text.slice(0, maxChars)}\n… truncated (${text.length} chars total)`;
 }
 
-function generateWhyItMatters(goal: string, articles: Array<{ article: ScrapedArticle }>): string[] {
-  const matters: string[] = [];
-  
-  for (const { article } of articles) {
-    matters.push(`${article.title}: This development relates to the research goal by providing direct evidence from the original source.`);
-  }
-  
-  return matters.length > 0 ? matters : ['Analysis pending.'];
-}
-
-function generateSources(headlines: NewsHeadline[], articles: Array<{ article: ScrapedArticle }>) {
-  const sources = [];
-  let citationId = 1;
-  
-  // Map articles to sources with citation IDs
-  for (const { article } of articles) {
-    sources.push({
-      id: `src-${citationId}`,
-      title: article.title,
-      url: article.url,
-      sourceDomain: new URL(article.url).hostname,
-      citationIds: [`src-${citationId}`],
-    });
-    citationId++;
-  }
-  
-  return sources;
-}
-
-function buildReportMarkdown(
-  executiveSummary: string,
-  keyDevelopments: string[],
-  whyItMatters: string[],
-  sources: Array<{ id: string; title: string; url: string; sourceDomain: string }>
-): string {
-  let md = `# Research Brief\n\n`;
-  md += `## Executive Summary\n\n${executiveSummary}\n\n`;
-  
-  md += `## Key Developments\n\n`;
-  keyDevelopments.forEach((dev, i) => {
-    md += `${i + 1}. ${dev} [^src-${i + 1}]\n\n`;
-  });
-  
-  md += `## Why It Matters\n\n`;
-  whyItMatters.forEach((matter, i) => {
-    md += `${i + 1}. ${matter}\n\n`;
-  });
-  
-  md += `## Sources\n\n`;
-  sources.forEach((src, i) => {
-    md += `[^src-${i + 1}]: **${src.title}** (${src.sourceDomain}) - ${src.url}\n`;
-  });
-  
-  return md;
+function summarize(data: unknown): string {
+  if (!data || typeof data !== 'object') return 'data received';
+  const obj = data as Record<string, unknown>;
+  // MCP JSON-RPC results nest the payload under result.content
+  const inner =
+    obj.result && typeof obj.result === 'object'
+      ? (obj.result as Record<string, unknown>)
+      : obj;
+  const keys = Object.keys(inner).slice(0, 4);
+  return keys.length > 0 ? keys.join(', ') : 'data received';
 }
 
 // ============================================================================
-// Event Logging (import from x402 service)
+// Event logging (audit trail)
 // ============================================================================
 
 async function logEvent(

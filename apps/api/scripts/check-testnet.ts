@@ -5,7 +5,7 @@
 
 import { config } from '../src/config';
 import { checkTestnetSetup, getTestnetUSDCSAC } from '../src/services/stellar';
-import { xlm402Provider } from '../src/services/xlm402';
+import { rail402Provider } from '../src/services/providers/rail402/rail402.provider';
 
 async function main() {
   console.log('🔍 OrbitGuard Testnet Status Check');
@@ -39,27 +39,29 @@ async function main() {
   const usdcSac = await getTestnetUSDCSAC();
   console.log(`   ${usdcSac}`);
   
-  // Check XLM402
-  console.log('\n🌐 XLM402 Service:');
-  const health = await xlm402Provider.checkHealth();
+  // Check Rail402 marketplace
+  console.log('\n🌐 Rail402 Bazaar (hosted Testnet facilitator):');
+  const health = await rail402Provider.health();
   console.log(`   Healthy: ${health.healthy ? 'Yes' : 'No'}`);
-  if (health.data) {
-    console.log(`   Status: ${health.data.status}`);
-    console.log(`   Version: ${health.data.version || 'unknown'}`);
+  if (health.version) {
+    console.log(`   Version: ${health.version}`);
   }
   if (health.error) {
     console.log(`   Error: ${health.error}`);
   }
   
-  // Check catalogue
-  console.log('\n📋 XLM402 Catalogue:');
-  const catalog = await xlm402Provider.getCatalog();
-  const testnetServices = catalog.filter(s => s.testnet === true && s.network === 'stellar:testnet');
-  console.log(`   Total services: ${catalog.length}`);
-  console.log(`   Testnet services: ${testnetServices.length}`);
-  
-  for (const svc of testnetServices) {
-    console.log(`   - ${svc.method} ${svc.path} ($${svc.price_usd})`);
+  // Check live catalog
+  console.log('\n📋 Rail402 Testnet catalog (stellar:testnet, exact, USDC):');
+  let catalogCount = 0;
+  try {
+    const services = await rail402Provider.list(100);
+    catalogCount = services.length;
+    console.log(`   Purchasable resources: ${catalogCount}`);
+    for (const svc of services.slice(0, 12)) {
+      console.log(`   - ${svc.resourceType.toUpperCase()} ${svc.method} ${svc.resourceUrl} (${svc.priceUnits / 1e7} USDC, trust=${svc.trust})`);
+    }
+  } catch (error) {
+    console.log(`   Catalog unavailable: ${error instanceof Error ? error.message : error}`);
   }
   
   // Overall status
@@ -72,7 +74,7 @@ async function main() {
     if (!wallet.configured) console.log('     - Wallet not configured');
     if (!wallet.hasTrustline) console.log('     - USDC trustline missing');
     if (wallet.usdcBalanceUnits === 0) console.log('     - No USDC balance');
-    if (!health.healthy) console.log('     - XLM402 service unavailable');
+    if (!health.healthy) console.log('     - Rail402 marketplace unavailable');
   }
   
   process.exit(ready ? 0 : 1);

@@ -6,10 +6,14 @@
  * correctly ALLOWS valid Testnet USDC payments and DENIES every violation,
  * including the critical over-budget case.
  *
+ * Fixtures use the REAL Rail402 demo-seller payTo address and the Circle
+ * Testnet USDC SAC observed in the live Bazaar catalog on 2026-12-16.
+ *
  * The "signer is never invoked on denial" guarantee follows from the SDK
  * control flow: onBeforePaymentCreation returning { abort: true } makes
  * x402Client.createPaymentPayload throw BEFORE it calls the scheme's
  * createPaymentPayload (the signer). See @x402/core client createPaymentPayload.
+ * The runtime proof lives in x402-gate.test.ts.
  */
 
 import { describe, it, expect, beforeEach } from 'vitest';
@@ -19,10 +23,12 @@ import * as schema from '../../db/schema';
 import { evaluatePolicy } from './index';
 import type { PaymentRequirements } from '@x402/fetch';
 
-// Testnet USDC SAC (must match getTestnetUSDCSAC())
+// Testnet USDC SAC (must match getTestnetUSDCSAC() / config.rail402Asset)
 const USDC_SAC = 'CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA';
-const APPROVED_RECIPIENT = 'GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN';
-const PROVIDER_ORIGIN = 'https://xlm402.com';
+// Real Rail402 demo seller payTo + origin (live Bazaar listing, domain_verified)
+const SELLER_ORIGIN = 'https://demo.rail402.dev';
+const APPROVED_RECIPIENT = 'GBSVTVRQ4AEFRNGH2MIOOWZSAVLZKOKNKI4UAGSMBZSNRP4I3FL3ELYP';
+const WEATHER_URL = `${SELLER_ORIGIN}/weather`;
 
 // 0.07 USDC = 700000 atomic units; 0.03 USDC = 300000; 0.01 USDC = 100000
 const ATOMIC = {
@@ -32,14 +38,26 @@ const ATOMIC = {
   zeroZeroOne: '100000',
 };
 
+interface ServiceSeed {
+  serviceKey?: string;
+  httpMethod?: string;
+  routeTemplate?: string;
+  trust?: 'settled' | 'origin_verified' | 'domain_verified';
+  maxCalls?: number;
+  requiresUrlApproval?: boolean;
+}
+
 interface SeedOptions {
   totalBudgetUnits?: number;
   maxPerRequestUnits?: number;
+  maxPurchases?: number;
   status?: string;
   expiresAt?: string;
+  allowSettledListings?: boolean;
   recipient?: string | null;
-  service?: { serviceKey: string; httpMethod: string } | null;
+  service?: ServiceSeed | null;
   domain?: string | null;
+  settledAttempts?: number;
 }
 
 async function seedMission(opts: SeedOptions = {}) {
@@ -53,13 +71,13 @@ async function seedMission(opts: SeedOptions = {}) {
     id: missionId,
     name: 'Test Mission',
     goal: 'Test goal for policy evaluation',
-    category: 'tech',
     status,
     totalBudgetUnits,
     maxPerRequestUnits,
     spentUnits: 0,
     reservedUnits: 0,
-    maxArticles: 2,
+    maxPurchases: opts.maxPurchases ?? 3,
+    allowSettledListings: opts.allowSettledListings ?? false,
     expiresAt,
     createdAt: nowISO(),
     policyVersion: 1,
@@ -71,7 +89,7 @@ async function seedMission(opts: SeedOptions = {}) {
     await db.insert(schema.approvedRecipients).values({
       id: generateId(),
       missionId,
-      providerOrigin: PROVIDER_ORIGIN,
+      providerOrigin: SELLER_ORIGIN,
       network: 'stellar:testnet',
       publicAddress: recipientToInsert,
       approvedByOwnerAt: nowISO(),
@@ -79,16 +97,25 @@ async function seedMission(opts: SeedOptions = {}) {
     });
   }
 
-  const service = opts.service === undefined ? { serviceKey: 'news', httpMethod: 'GET' } : opts.service;
-  if (service !== null) {
+  const service: ServiceSeed = opts.service ?? {};
+  if (opts.service !== null) {
     await db.insert(schema.missionServices).values({
       id: generateId(),
       missionId,
-      serviceKey: service.serviceKey,
-      httpMethod: service.httpMethod,
-      routeTemplate: '/testnet/x',
+      serviceKey: service.serviceKey ?? 'weather',
+      httpMethod: service.httpMethod ?? 'GET',
+      routeTemplate: service.routeTemplate ?? WEATHER_URL,
+      resourceType: 'http',
+      toolName: null,
+      trust: service.trust ?? 'domain_verified',
+      priceUnits: 10000,
+      payTo: APPROVED_RECIPIENT,
+      sellerOwner: APPROVED_RECIPIENT,
+      listingId: '96eab768-fe71-47c4-9325-8907a4d6da78',
+      params: '{}',
       enabled: true,
-      maxCalls: 5,
+      maxCalls: service.maxCalls ?? 5,
+      requiresUrlApproval: service.requiresUrlApproval ?? false,
     });
   }
 
@@ -103,6 +130,27 @@ async function seedMission(opts: SeedOptions = {}) {
     });
   }
 
+  for (let i = 0; i < (opts.settledAttempts ?? 0); i++) {
+    await db.insert(schema.paymentAttempts).values({
+      id: generateId(),
+      missionId,
+      requestId: generateId(),
+      providerOrigin: SELLER_ORIGIN,
+      serviceKey: 'weather',
+      httpMethod: 'GET',
+      route: '/weather',
+      resourceUrl: WEATHER_URL,
+      amountUnits: 10000,
+      assetContract: USDC_SAC,
+      network: 'stellar:testnet',
+      scheme: 'exact',
+      payToPublicAddress: APPROVED_RECIPIENT,
+      status: 'SETTLED',
+      createdAt: nowISO(),
+      updatedAt: nowISO(),
+    });
+  }
+
   return missionId;
 }
 
@@ -113,7 +161,7 @@ function makeRequirements(overrides: Partial<PaymentRequirements> = {}): Payment
     amount: ATOMIC.zeroZeroOne,
     asset: USDC_SAC,
     payTo: APPROVED_RECIPIENT,
-    maxTimeoutSeconds: 30,
+    maxTimeoutSeconds: 300,
     extra: { areFeesSponsored: true },
     ...overrides,
   } as PaymentRequirements;
@@ -123,10 +171,9 @@ function makeOptions(overrides: Record<string, unknown> = {}) {
   return {
     missionId: '',
     requestId: generateId(),
-    serviceKey: 'news',
+    serviceKey: 'weather',
     httpMethod: 'GET',
-    route: '/testnet/news/tech?limit=12',
-    resourceUrl: `${PROVIDER_ORIGIN}/testnet/news/tech`,
+    resourceUrl: WEATHER_URL,
     ...overrides,
   };
 }
@@ -147,7 +194,7 @@ describe('evaluatePolicy', () => {
     const result = await evaluatePolicy(
       missionId,
       makeRequirements({ amount: ATOMIC.zeroZeroOne }),
-      { resource: { url: `${PROVIDER_ORIGIN}/testnet/news/tech` } },
+      { resource: { url: WEATHER_URL } },
       makeOptions({ missionId }),
       generateId()
     );
@@ -159,7 +206,7 @@ describe('evaluatePolicy', () => {
     const result = await evaluatePolicy(
       generateId(),
       makeRequirements(),
-      { resource: { url: `${PROVIDER_ORIGIN}/x` } },
+      { resource: { url: WEATHER_URL } },
       makeOptions({ missionId: generateId() }),
       generateId()
     );
@@ -172,7 +219,7 @@ describe('evaluatePolicy', () => {
     const result = await evaluatePolicy(
       missionId,
       makeRequirements(),
-      { resource: { url: `${PROVIDER_ORIGIN}/x` } },
+      { resource: { url: WEATHER_URL } },
       makeOptions({ missionId }),
       generateId()
     );
@@ -185,7 +232,7 @@ describe('evaluatePolicy', () => {
     const result = await evaluatePolicy(
       missionId,
       makeRequirements(),
-      { resource: { url: `${PROVIDER_ORIGIN}/x` } },
+      { resource: { url: WEATHER_URL } },
       makeOptions({ missionId }),
       generateId()
     );
@@ -198,7 +245,7 @@ describe('evaluatePolicy', () => {
     const result = await evaluatePolicy(
       missionId,
       makeRequirements({ network: 'stellar:pubnet' }),
-      { resource: { url: `${PROVIDER_ORIGIN}/x` } },
+      { resource: { url: WEATHER_URL } },
       makeOptions({ missionId }),
       generateId()
     );
@@ -206,12 +253,12 @@ describe('evaluatePolicy', () => {
     expect(result.denialCode).toBe('NETWORK_NOT_ALLOWED');
   });
 
-  it('denies the wrong scheme', async () => {
+  it('denies the wrong scheme (upto is not supported in MVP)', async () => {
     const missionId = await seedMission();
     const result = await evaluatePolicy(
       missionId,
-      makeRequirements({ scheme: 'somethingelse' }),
-      { resource: { url: `${PROVIDER_ORIGIN}/x` } },
+      makeRequirements({ scheme: 'upto' as unknown as 'exact' }),
+      { resource: { url: WEATHER_URL } },
       makeOptions({ missionId }),
       generateId()
     );
@@ -224,7 +271,7 @@ describe('evaluatePolicy', () => {
     const result = await evaluatePolicy(
       missionId,
       makeRequirements({ asset: 'CXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX' }),
-      { resource: { url: `${PROVIDER_ORIGIN}/x` } },
+      { resource: { url: WEATHER_URL } },
       makeOptions({ missionId }),
       generateId()
     );
@@ -237,7 +284,7 @@ describe('evaluatePolicy', () => {
     const result = await evaluatePolicy(
       missionId,
       makeRequirements(),
-      { resource: { url: `${PROVIDER_ORIGIN}/x` } },
+      { resource: { url: WEATHER_URL } },
       makeOptions({ missionId }),
       generateId()
     );
@@ -250,26 +297,39 @@ describe('evaluatePolicy', () => {
     const result = await evaluatePolicy(
       missionId,
       makeRequirements(),
-      { resource: { url: 'https://evil-xlm402.com.test/x' } },
-      makeOptions({ missionId, resourceUrl: 'https://evil-xlm402.com.test/x' }),
+      { resource: { url: 'https://evil-demo-rail402.dev.test/x' } },
+      makeOptions({ missionId, resourceUrl: 'https://evil-demo-rail402.dev.test/x' }),
       generateId()
     );
     expect(result.allowed).toBe(false);
-    expect(result.denialCode).toBe('SERVICE_NOT_ALLOWLISTED');
+    expect(result.denialCode).toBe('RECIPIENT_NOT_APPROVED');
   });
 
-  it('denies provider URL prefix spoofing (exact origin required)', async () => {
+  it('denies seller URL prefix spoofing (exact origin required)', async () => {
     const missionId = await seedMission();
     // Starts with the trusted origin text but is a different host.
     const result = await evaluatePolicy(
       missionId,
       makeRequirements(),
-      { resource: { url: 'https://xlm402.com.attacker.example/x' } },
-      makeOptions({ missionId, resourceUrl: 'https://xlm402.com.attacker.example/x' }),
+      { resource: { url: 'https://demo.rail402.dev.attacker.example/weather' } },
+      makeOptions({ missionId, resourceUrl: 'https://demo.rail402.dev.attacker.example/weather' }),
       generateId()
     );
     expect(result.allowed).toBe(false);
-    expect(result.denialCode).toBe('SERVICE_NOT_ALLOWLISTED');
+    expect(result.denialCode).toBe('RECIPIENT_NOT_APPROVED');
+  });
+
+  it('denies a non-HTTPS resource URL', async () => {
+    const missionId = await seedMission();
+    const result = await evaluatePolicy(
+      missionId,
+      makeRequirements(),
+      { resource: { url: 'http://demo.rail402.dev/weather' } },
+      makeOptions({ missionId, resourceUrl: 'http://demo.rail402.dev/weather' }),
+      generateId()
+    );
+    expect(result.allowed).toBe(false);
+    expect(result.denialCode).toBe('UNSAFE_URL');
   });
 
   it('denies an amount above the per-request limit', async () => {
@@ -277,7 +337,7 @@ describe('evaluatePolicy', () => {
     const result = await evaluatePolicy(
       missionId,
       makeRequirements({ amount: '5000000' }), // 0.5 USDC > 0.03 cap
-      { resource: { url: `${PROVIDER_ORIGIN}/x` } },
+      { resource: { url: WEATHER_URL } },
       makeOptions({ missionId }),
       generateId()
     );
@@ -292,7 +352,7 @@ describe('evaluatePolicy', () => {
     const result = await evaluatePolicy(
       missionId,
       makeRequirements({ amount: '500000' }), // 0.05 USDC > 0.02 budget, but < 0.1 per-request cap
-      { resource: { url: `${PROVIDER_ORIGIN}/x` } },
+      { resource: { url: WEATHER_URL } },
       makeOptions({ missionId }),
       generateId()
     );
@@ -310,7 +370,7 @@ describe('evaluatePolicy', () => {
     const result = await evaluatePolicy(
       missionId,
       makeRequirements({ amount: ATOMIC.zeroZeroOne }), // 0.01 but only 0 available
-      { resource: { url: `${PROVIDER_ORIGIN}/x` } },
+      { resource: { url: WEATHER_URL } },
       makeOptions({ missionId }),
       generateId()
     );
@@ -323,7 +383,7 @@ describe('evaluatePolicy', () => {
     const result = await evaluatePolicy(
       missionId,
       makeRequirements({ amount: '0.01' as unknown as string }), // decimal, not atomic
-      { resource: { url: `${PROVIDER_ORIGIN}/x` } },
+      { resource: { url: WEATHER_URL } },
       makeOptions({ missionId }),
       generateId()
     );
@@ -336,7 +396,7 @@ describe('evaluatePolicy', () => {
     const result = await evaluatePolicy(
       missionId,
       makeRequirements({ amount: '-100' }),
-      { resource: { url: `${PROVIDER_ORIGIN}/x` } },
+      { resource: { url: WEATHER_URL } },
       makeOptions({ missionId }),
       generateId()
     );
@@ -344,18 +404,138 @@ describe('evaluatePolicy', () => {
     expect(result.denialCode).toBe('INVALID_PAYMENT_CHALLENGE');
   });
 
-  it('denies an unapproved scrape domain (fail closed)', async () => {
-    const missionId = await seedMission({ service: { serviceKey: 'scrape', httpMethod: 'POST' }, domain: null });
+  it('denies a duplicate in-flight requestId (payment replay)', async () => {
+    const missionId = await seedMission();
+    const requestId = generateId();
+    await db.insert(schema.paymentAttempts).values({
+      id: generateId(),
+      missionId,
+      requestId,
+      providerOrigin: SELLER_ORIGIN,
+      serviceKey: 'weather',
+      httpMethod: 'GET',
+      route: '/weather',
+      resourceUrl: WEATHER_URL,
+      amountUnits: 10000,
+      assetContract: USDC_SAC,
+      network: 'stellar:testnet',
+      scheme: 'exact',
+      payToPublicAddress: APPROVED_RECIPIENT,
+      status: 'RESERVED',
+      createdAt: nowISO(),
+      updatedAt: nowISO(),
+    });
     const result = await evaluatePolicy(
       missionId,
       makeRequirements(),
-      { resource: { url: `${PROVIDER_ORIGIN}/testnet/scrape/extract` } },
+      { resource: { url: WEATHER_URL } },
+      makeOptions({ missionId, requestId }),
+      generateId()
+    );
+    expect(result.allowed).toBe(false);
+    expect(result.denialCode).toBe('REQUEST_LIMIT_REACHED');
+  });
+
+  it('denies a service/route not in the mission allowlist', async () => {
+    const missionId = await seedMission();
+    const result = await evaluatePolicy(
+      missionId,
+      makeRequirements(),
+      { resource: { url: `${SELLER_ORIGIN}/translate` } },
+      makeOptions({ missionId, serviceKey: 'translate', httpMethod: 'POST', resourceUrl: `${SELLER_ORIGIN}/translate` }),
+      generateId()
+    );
+    expect(result.allowed).toBe(false);
+    expect(result.denialCode).toBe('SERVICE_NOT_ALLOWLISTED');
+  });
+
+  it('denies a different path under an allowlisted service key', async () => {
+    const missionId = await seedMission();
+    const result = await evaluatePolicy(
+      missionId,
+      makeRequirements(),
+      { resource: { url: `${SELLER_ORIGIN}/weather/forecast/Lagos` } },
+      makeOptions({ missionId, resourceUrl: `${SELLER_ORIGIN}/weather/forecast/Lagos` }),
+      generateId()
+    );
+    expect(result.allowed).toBe(false);
+    expect(result.denialCode).toBe('SERVICE_NOT_ALLOWLISTED');
+  });
+
+  it('denies a settled-only listing without explicit owner approval', async () => {
+    const missionId = await seedMission({
+      service: { trust: 'settled' },
+      allowSettledListings: false,
+    });
+    const result = await evaluatePolicy(
+      missionId,
+      makeRequirements(),
+      { resource: { url: WEATHER_URL } },
+      makeOptions({ missionId }),
+      generateId()
+    );
+    expect(result.allowed).toBe(false);
+    expect(result.denialCode).toBe('TRUST_NOT_APPROVED');
+  });
+
+  it('allows a settled-only listing when the owner explicitly approved it', async () => {
+    const missionId = await seedMission({
+      service: { trust: 'settled' },
+      allowSettledListings: true,
+    });
+    const result = await evaluatePolicy(
+      missionId,
+      makeRequirements(),
+      { resource: { url: WEATHER_URL } },
+      makeOptions({ missionId }),
+      generateId()
+    );
+    expect(result.allowed).toBe(true);
+  });
+
+  it('denies when the per-service maxCalls limit is reached', async () => {
+    const missionId = await seedMission({
+      service: { maxCalls: 1 },
+      settledAttempts: 1,
+    });
+    const result = await evaluatePolicy(
+      missionId,
+      makeRequirements(),
+      { resource: { url: WEATHER_URL } },
+      makeOptions({ missionId }),
+      generateId()
+    );
+    expect(result.allowed).toBe(false);
+    expect(result.denialCode).toBe('REQUEST_LIMIT_REACHED');
+  });
+
+  it('denies when the mission purchase cap is reached', async () => {
+    const missionId = await seedMission({ maxPurchases: 2, settledAttempts: 2 });
+    const result = await evaluatePolicy(
+      missionId,
+      makeRequirements(),
+      { resource: { url: WEATHER_URL } },
+      makeOptions({ missionId }),
+      generateId()
+    );
+    expect(result.allowed).toBe(false);
+    expect(result.denialCode).toBe('REQUEST_LIMIT_REACHED');
+  });
+
+  it('denies an unapproved destination domain for URL-fetching services (fail closed)', async () => {
+    const missionId = await seedMission({
+      service: { serviceKey: 'fetcher', httpMethod: 'POST', requiresUrlApproval: true },
+      domain: null,
+    });
+    const result = await evaluatePolicy(
+      missionId,
+      makeRequirements(),
+      { resource: { url: WEATHER_URL } },
       makeOptions({
         missionId,
-        serviceKey: 'scrape',
+        serviceKey: 'fetcher',
         httpMethod: 'POST',
-        route: '/testnet/scrape/extract',
-        resourceUrl: 'https://example.com/article',
+        destinationUrl: 'https://example.com/article',
       }),
       generateId()
     );
@@ -363,59 +543,60 @@ describe('evaluatePolicy', () => {
     expect(result.denialCode).toBe('ARTICLE_DOMAIN_NOT_APPROVED');
   });
 
-  it('allows a scrape with an explicitly approved domain', async () => {
+  it('allows a URL-fetching service with an explicitly approved domain', async () => {
     const missionId = await seedMission({
-      service: { serviceKey: 'scrape', httpMethod: 'POST' },
+      service: { serviceKey: 'fetcher', httpMethod: 'POST', requiresUrlApproval: true },
       domain: 'example.com',
     });
     const result = await evaluatePolicy(
       missionId,
       makeRequirements(),
-      { resource: { url: `${PROVIDER_ORIGIN}/testnet/scrape/extract` } },
+      { resource: { url: WEATHER_URL } },
       makeOptions({
         missionId,
-        serviceKey: 'scrape',
+        serviceKey: 'fetcher',
         httpMethod: 'POST',
-        route: '/testnet/scrape/extract',
-        resourceUrl: 'https://example.com/article',
+        destinationUrl: 'https://example.com/article',
       }),
       generateId()
     );
     expect(result.allowed).toBe(true);
   });
 
-  it('denies an unsafe (private IP) scrape URL', async () => {
+  it('denies a URL-fetching service with no destination URL', async () => {
     const missionId = await seedMission({
-      service: { serviceKey: 'scrape', httpMethod: 'POST' },
-      domain: 'localhost',
+      service: { serviceKey: 'fetcher', httpMethod: 'POST', requiresUrlApproval: true },
+      domain: 'example.com',
     });
     const result = await evaluatePolicy(
       missionId,
       makeRequirements(),
-      { resource: { url: `${PROVIDER_ORIGIN}/testnet/scrape/extract` } },
-      makeOptions({
-        missionId,
-        serviceKey: 'scrape',
-        httpMethod: 'POST',
-        route: '/testnet/scrape/extract',
-        resourceUrl: 'https://localhost/admin',
-      }),
+      { resource: { url: WEATHER_URL } },
+      makeOptions({ missionId, serviceKey: 'fetcher', httpMethod: 'POST' }),
       generateId()
     );
     expect(result.allowed).toBe(false);
     expect(result.denialCode).toBe('UNSAFE_URL');
   });
 
-  it('denies a service/route not in the mission allowlist', async () => {
-    const missionId = await seedMission({ service: { serviceKey: 'news', httpMethod: 'GET' } });
+  it('denies an unsafe (private IP) destination URL', async () => {
+    const missionId = await seedMission({
+      service: { serviceKey: 'fetcher', httpMethod: 'POST', requiresUrlApproval: true },
+      domain: 'localhost',
+    });
     const result = await evaluatePolicy(
       missionId,
       makeRequirements(),
-      { resource: { url: `${PROVIDER_ORIGIN}/x` } },
-      makeOptions({ missionId, serviceKey: 'scrape', httpMethod: 'POST' }),
+      { resource: { url: WEATHER_URL } },
+      makeOptions({
+        missionId,
+        serviceKey: 'fetcher',
+        httpMethod: 'POST',
+        destinationUrl: 'https://localhost/admin',
+      }),
       generateId()
     );
     expect(result.allowed).toBe(false);
-    expect(result.denialCode).toBe('SERVICE_NOT_ALLOWLISTED');
+    expect(result.denialCode).toBe('UNSAFE_URL');
   });
 });

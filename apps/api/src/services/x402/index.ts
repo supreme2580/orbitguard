@@ -46,7 +46,6 @@ import {
   toAtomicBigInt,
   STELLAR_TESTNET_NETWORK,
   X402_SCHEME_EXACT,
-  XLM402_PROVIDER_ORIGIN
 } from '@orbitguard/shared';
 import { getTestnetUSDCSAC, lookupTransaction } from '../stellar';
 
@@ -81,8 +80,16 @@ export interface GuardedFetchOptions {
   requestId: string;
   serviceKey: string;
   httpMethod: string;
-  route: string;
-  resourceUrl?: string;
+  /** Optional human-readable label (path); the authoritative URL is resourceUrl. */
+  route?: string;
+  /** Canonical full HTTPS URL of the paid resource (challenge re-verifies origin). */
+  resourceUrl: string;
+  /**
+   * Destination URL for services that fetch owner-supplied URLs (the paid
+   * request still goes to the seller). Validated SSRF-safe and required to be
+   * owner-domain-approved when the service sets requiresUrlApproval.
+   */
+  destinationUrl?: string;
   body?: unknown;
   headers?: Record<string, string>;
 }
@@ -121,18 +128,43 @@ export class PaymentStatusUncertainError extends Error {
 // ============================================================================
 
 /** Exact-origin check: parse the URL and compare origin, never string prefix. */
-function isExactOrigin(urlString: string, expectedOrigin: string): boolean {
+/** Origin of an HTTPS URL, or null when unparseable / not HTTPS. */
+function originOf(urlString: string): string | null {
   try {
     const url = new URL(urlString);
-    if (url.protocol !== 'https:') return false;
-    return url.origin === expectedOrigin;
+    if (url.protocol !== 'https:') return null;
+    return url.origin;
+  } catch {
+    return null;
+  }
+}
+
+/** Path portion of an HTTPS URL (for audit labels), or '' when unparseable. */
+function pathOf(urlString: string): string {
+  try {
+    return new URL(urlString).pathname;
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * True when two URLs point at the same resource: identical HTTPS origin and
+ * identical path (query strings and fragments are ignored).
+ */
+function sameResource(a: string, b: string): boolean {
+  try {
+    const ua = new URL(a);
+    const ub = new URL(b);
+    if (ua.protocol !== 'https:' || ub.protocol !== 'https:') return false;
+    return ua.origin === ub.origin && ua.pathname === ub.pathname;
   } catch {
     return false;
   }
 }
 
-/** SSRF-safe article URL validation. Fails closed. */
-function validateArticleUrl(urlString: string): { valid: boolean; reason?: string } {
+/** SSRF-safe destination URL validation. Fails closed. */
+function validateDestinationUrl(urlString: string): { valid: boolean; reason?: string } {
   let url: URL;
   try {
     url = new URL(urlString);
@@ -225,10 +257,20 @@ async function evaluatePolicy(
     return deny('REQUEST_LIMIT_REACHED', 'Request already paid or in progress');
   }
 
-  // 5. Provider origin — exact match, from the resource we are actually calling
+  // 5. Resource origin — must be HTTPS. The exact origin is then matched
+  // against the mission's approved recipients (check 9). No marketplace or
+  // provider is trusted by name: approval is per (origin, payTo) pair.
   const resourceUrl = paymentRequired?.resource?.url ?? options.resourceUrl;
-  if (!resourceUrl || !isExactOrigin(resourceUrl, XLM402_PROVIDER_ORIGIN)) {
-    return deny('SERVICE_NOT_ALLOWLISTED', 'Provider origin not allowed');
+  if (!resourceUrl) return deny('SERVICE_NOT_ALLOWLISTED', 'Missing resource URL');
+  let resourceOrigin: string;
+  try {
+    const parsedResource = new URL(resourceUrl);
+    if (parsedResource.protocol !== 'https:') {
+      return deny('UNSAFE_URL', 'Only HTTPS resource URLs allowed');
+    }
+    resourceOrigin = parsedResource.origin;
+  } catch {
+    return deny('UNSAFE_URL', 'Malformed resource URL');
   }
 
   // 6. Network
@@ -247,11 +289,13 @@ async function evaluatePolicy(
     return deny('ASSET_NOT_ALLOWED', 'Invalid payment asset');
   }
 
-  // 9. Recipient actively approved
+  // 9. Recipient actively approved for THIS exact origin + address.
+  //    Discovery metadata never approves anything: only the owner approval
+  //    flow (approveRecipient) creates these rows.
   const recipient = await db.query.approvedRecipients.findFirst({
     where: and(
       eq(schema.approvedRecipients.missionId, missionId),
-      eq(schema.approvedRecipients.providerOrigin, XLM402_PROVIDER_ORIGIN),
+      eq(schema.approvedRecipients.providerOrigin, resourceOrigin),
       eq(schema.approvedRecipients.network, STELLAR_TESTNET_NETWORK),
       eq(schema.approvedRecipients.publicAddress, requirements.payTo),
       eq(schema.approvedRecipients.active, true)
@@ -289,7 +333,8 @@ async function evaluatePolicy(
     return deny('MISSION_BUDGET_EXHAUSTED', 'Insufficient mission budget');
   }
 
-  // 13. Route/method allowlist
+  // 13. Route/method allowlist — the mission's selected service must cover
+  //      this exact resource (origin + path) and method.
   const allowedService = await db.query.missionServices.findFirst({
     where: and(
       eq(schema.missionServices.missionId, missionId),
@@ -301,44 +346,55 @@ async function evaluatePolicy(
   if (!allowedService) {
     return deny('SERVICE_NOT_ALLOWLISTED', 'Service not allowed for this mission');
   }
+  if (!sameResource(allowedService.routeTemplate, resourceUrl)) {
+    return deny('SERVICE_NOT_ALLOWLISTED', 'Resource URL not in the mission allowlist');
+  }
 
-  // 14. Request count limits (max 3 settled in demo)
+  // 13b. Trust policy: the marketplace's trust level is enforced as supplied.
+  //      `settled` (weakest) listings require an explicit owner approval on
+  //      the mission; origin_verified / domain_verified pass.
+  if (allowedService.trust === 'settled' && !mission.allowSettledListings) {
+    return deny('TRUST_NOT_APPROVED', 'Listing trust "settled" requires explicit owner approval');
+  }
+
+  // 14. Request count limits: global mission cap + per-service maxCalls
   const settledRow = await db
     .select({ count: count() })
     .from(schema.paymentAttempts)
     .where(and(eq(schema.paymentAttempts.missionId, missionId), eq(schema.paymentAttempts.status, 'SETTLED')));
-  if ((settledRow[0]?.count ?? 0) >= 3) {
-    return deny('REQUEST_LIMIT_REACHED', 'Maximum successful requests reached');
+  if ((settledRow[0]?.count ?? 0) >= mission.maxPurchases) {
+    return deny('REQUEST_LIMIT_REACHED', 'Maximum purchases reached for this mission');
+  }
+  const serviceSettledRow = await db
+    .select({ count: count() })
+    .from(schema.paymentAttempts)
+    .where(
+      and(
+        eq(schema.paymentAttempts.missionId, missionId),
+        eq(schema.paymentAttempts.serviceKey, options.serviceKey),
+        eq(schema.paymentAttempts.status, 'SETTLED')
+      )
+    );
+  if ((serviceSettledRow[0]?.count ?? 0) >= allowedService.maxCalls) {
+    return deny('REQUEST_LIMIT_REACHED', 'Per-service call limit reached');
   }
 
-  // 15. Scrape-specific: article domain approval (FAIL CLOSED) + SSRF + count
-  if (options.serviceKey === 'scrape') {
-    const scrapeRow = await db
-      .select({ count: count() })
-      .from(schema.paymentAttempts)
-      .where(
-        and(
-          eq(schema.paymentAttempts.missionId, missionId),
-          eq(schema.paymentAttempts.serviceKey, 'scrape'),
-          eq(schema.paymentAttempts.status, 'SETTLED')
-        )
-      );
-    if ((scrapeRow[0]?.count ?? 0) >= mission.maxArticles) {
-      return deny('REQUEST_LIMIT_REACHED', 'Maximum article extractions reached');
-    }
-
-    if (!options.resourceUrl) {
-      return deny('UNSAFE_URL', 'Scrape request missing article URL');
+  // 15. URL-fetching services: SSRF-safe destination + explicit domain
+  //     approval (FAIL CLOSED). Applies to providers whose requests fetch
+  //     owner-supplied URLs; marketplace API calls do not set this flag.
+  if (allowedService.requiresUrlApproval) {
+    if (!options.destinationUrl) {
+      return deny('UNSAFE_URL', 'URL-fetching service request missing destination URL');
     }
 
     // SSRF validation
-    const urlCheck = validateArticleUrl(options.resourceUrl);
+    const urlCheck = validateDestinationUrl(options.destinationUrl);
     if (!urlCheck.valid) {
-      return deny('UNSAFE_URL', urlCheck.reason ?? 'Unsafe article URL');
+      return deny('UNSAFE_URL', urlCheck.reason ?? 'Unsafe destination URL');
     }
 
     // Explicit active hostname approval required — no approval means rejection.
-    const hostname = new URL(options.resourceUrl).hostname.toLowerCase();
+    const hostname = new URL(options.destinationUrl).hostname.toLowerCase();
     const domainApproval = await db.query.approvedDomains.findFirst({
       where: and(
         eq(schema.approvedDomains.missionId, missionId),
@@ -531,10 +587,10 @@ export async function executeGuardedPayment(
     id: paymentAttemptId,
     missionId: options.missionId,
     requestId: options.requestId,
-    providerOrigin: XLM402_PROVIDER_ORIGIN,
+    providerOrigin: originOf(options.resourceUrl) ?? '',
     serviceKey: options.serviceKey,
     httpMethod: options.httpMethod,
-    route: options.route,
+    route: options.route ?? pathOf(options.resourceUrl),
     resourceUrl: options.resourceUrl,
     amountUnits: 0,
     assetContract: await getTestnetUSDCSAC(),
@@ -642,7 +698,10 @@ export async function executeGuardedPayment(
   });
 
   const paidFetch = wrapFetchWithPayment(fetch, client);
-  const url = `${XLM402_PROVIDER_ORIGIN}${options.route}`;
+  // The canonical resource URL is the fetch target; the seller's 402 challenge
+  // then re-states the authoritative payment parameters, which the policy hook
+  // verifies against the mission's approvals.
+  const url = options.resourceUrl;
   const init: RequestInit = {
     method: options.httpMethod,
     headers: {

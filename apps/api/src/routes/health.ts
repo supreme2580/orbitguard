@@ -5,34 +5,24 @@
 import type { FastifyInstance } from 'fastify';
 import { config } from '../config';
 import { checkTestnetSetup } from '../services/stellar';
-import { xlm402Provider } from '../services/xlm402';
+import { rail402Provider } from '../services/providers/rail402/rail402.provider';
 import { checkConnection } from '../db';
 
 export async function healthRoutes(app: FastifyInstance) {
   // Health check
   app.get('/api/health', async () => {
     const dbHealthy = checkConnection();
-    type Xlm402Health = Awaited<ReturnType<typeof xlm402Provider.checkHealth>>;
-    let xlm402Health: Xlm402Health = { healthy: false, error: 'timeout' };
-    
-    // Add timeout to xlm402 health check
-    try {
-      xlm402Health = await Promise.race([
-        xlm402Provider.checkHealth(),
-        new Promise<{ healthy: boolean; error: string }>((_, reject) => 
-          setTimeout(() => reject(new Error('timeout')), 3000)
-        )
-      ]);
-    } catch {
-      xlm402Health = { healthy: false, error: 'timeout' };
-    }
-    
+    // The Rail402 client applies its own request timeout.
+    const marketplace = await rail402Provider.health();
+
     return {
-      status: dbHealthy && xlm402Health.healthy ? 'healthy' : 'degraded',
+      status: dbHealthy && marketplace.healthy ? 'healthy' : 'degraded',
       timestamp: new Date().toISOString(),
       database: dbHealthy ? 'connected' : 'disconnected',
-      xlm402: xlm402Health.healthy ? 'available' : 'unavailable',
-      xlm402Error: xlm402Health.error,
+      marketplace: 'Rail402 Bazaar',
+      marketplaceHealthy: marketplace.healthy,
+      marketplaceVersion: marketplace.version,
+      marketplaceError: marketplace.error,
       network: 'stellar:testnet',
     };
   });

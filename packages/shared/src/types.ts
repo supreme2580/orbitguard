@@ -13,7 +13,6 @@ import { z } from 'zod';
 
 export const STELLAR_TESTNET_NETWORK = 'stellar:testnet' as const;
 export const X402_SCHEME_EXACT = 'exact' as const;
-export const XLM402_PROVIDER_ORIGIN = 'https://xlm402.com' as const;
 export const USDC_DECIMALS = 7;
 // USDC base units are stored/returned as JS numbers by Drizzle/better-sqlite3
 // (Drizzle 0.33 has no bigint mode for SQLite integers). Values here are small
@@ -54,6 +53,7 @@ export const DENIAL_REASONS = [
   'ASSET_NOT_ALLOWED',
   'SCHEME_NOT_ALLOWED',
   'RECIPIENT_NOT_APPROVED',
+  'TRUST_NOT_APPROVED',
   'ARTICLE_DOMAIN_NOT_APPROVED',
   'UNSAFE_URL',
   'INVALID_PAYMENT_CHALLENGE',
@@ -63,16 +63,18 @@ export const DENIAL_REASONS = [
 
 export const AGENT_MODES = ['extractive', 'ai_assisted'] as const;
 
-export const NEWS_CATEGORIES = [
-  'tech', 'ai', 'global', 'economics', 'blockchain',
-  'politics', 'sports', 'business', 'science', 'entertainment',
-  'gaming', 'security', 'health'
-] as const;
+/**
+ * Rail402 Bazaar trust classifications, weakest to strongest. OrbitGuard never
+ * relabels one as another; the level supplied by the marketplace is stored and
+ * displayed as-is. Only origin_verified and domain_verified listings are
+ * purchasable without an explicit owner approval (see TRUST_NOT_APPROVED).
+ */
+export const TRUST_LEVELS = ['settled', 'origin_verified', 'domain_verified'] as const;
 
 export const DEFAULT_MISSION_BUDGET_USDC = '0.07';
 export const DEFAULT_PER_REQUEST_CAP_USDC = '0.03';
 export const MAX_MISSION_BUDGET_USDC = '1.00';
-export const DEFAULT_MAX_ARTICLES = 2;
+export const DEFAULT_MAX_PURCHASES = 3;
 export const DEFAULT_MISSION_EXPIRY_MINUTES = 30;
 export const MAX_MISSION_EXPIRY_MINUTES = 120;
 export const MIN_MISSION_EXPIRY_MINUTES = 5;
@@ -135,6 +137,7 @@ export const DenialReasonSchema = z.enum([
   'ASSET_NOT_ALLOWED',
   'SCHEME_NOT_ALLOWED',
   'RECIPIENT_NOT_APPROVED',
+  'TRUST_NOT_APPROVED',
   'ARTICLE_DOMAIN_NOT_APPROVED',
   'UNSAFE_URL',
   'INVALID_PAYMENT_CHALLENGE',
@@ -146,36 +149,93 @@ export type DenialReason = z.infer<typeof DenialReasonSchema>;
 export const AgentModeSchema = z.enum(['extractive', 'ai_assisted']);
 export type AgentMode = z.infer<typeof AgentModeSchema>;
 
-export const NewsCategorySchema = z.enum(['tech', 'ai', 'global', 'economics', 'blockchain', 'politics', 'sports', 'business', 'science', 'entertainment', 'gaming', 'security', 'health']);
-export type NewsCategory = z.infer<typeof NewsCategorySchema>;
+export const TrustLevelSchema = z.enum(['settled', 'origin_verified', 'domain_verified']);
+export type TrustLevel = z.infer<typeof TrustLevelSchema>;
 
-export const ServiceKeySchema = z.enum(['news', 'scrape']);
-export type ServiceKey = z.infer<typeof ServiceKeySchema>;
+export const ResourceTypeSchema = z.enum(['http', 'mcp']);
+export type ResourceType = z.infer<typeof ResourceTypeSchema>;
+
+/**
+ * A paid resource discovered from the marketplace Bazaar (Rail402).
+ * This is DISCOVERY metadata only — the authoritative payment parameters always
+ * come from the seller's live x402 challenge at purchase time.
+ */
+export const DiscoveredServiceSchema = z.object({
+  /** Stable slug for the mission allowlist, e.g. "weather", "air_quality", "translate". */
+  serviceKey: z.string().min(1).max(64).regex(/^[a-z0-9][a-z0-9:_-]{0,63}$/),
+  resourceUrl: z.string().url(),
+  resourceType: ResourceTypeSchema,
+  /** HTTP method for http resources; the tool name for mcp resources. */
+  method: z.string(),
+  toolName: z.string().optional(),
+  description: z.string(),
+  mimeType: z.string().optional(),
+  /** Listed price in atomic USDC base units (7 decimals). */
+  priceUnits: z.number().int().nonnegative(),
+  asset: StellarContractAddressSchema,
+  network: z.string(),
+  scheme: z.literal('exact'),
+  /** Seller payment address taken from the listing's payment option (G…/C…/M…). */
+  payTo: z.string().regex(/^[GCM][A-Z0-9]{55}$/),
+  /** Listing owner (seller) address. */
+  sellerOwner: z.string().regex(/^[GCM][A-Z0-9]{55}$/),
+  trust: TrustLevelSchema,
+  settlements: z.number().int().nonnegative(),
+  listingId: z.string(),
+  listingVersion: z.number().int().nonnegative(),
+  /** Seller-declared example input, when present (for UI hints only). */
+  inputExample: z.unknown().optional(),
+});
+export type DiscoveredService = z.infer<typeof DiscoveredServiceSchema>;
+
+/**
+ * Owner-selected service plus per-call parameters, submitted at mission
+ * creation. Validated against DiscoveredServiceSchema so a malformed or
+ * off-network selection can never enter a mission.
+ */
+export const MissionServiceSelectionSchema = DiscoveredServiceSchema.extend({
+  params: z.record(z.string()).default({}),
+  maxCalls: z.number().int().positive().max(10).default(1),
+});
+export type MissionServiceSelection = z.infer<typeof MissionServiceSelectionSchema>;
 
 // ============================================================================
 // Mission Schemas
 // ============================================================================
 
 export const MissionServiceSchema = z.object({
-  serviceKey: ServiceKeySchema,
+  serviceKey: z.string().min(1),
   httpMethod: z.enum(['GET', 'POST']),
+  /** Canonical resource URL (or MCP endpoint) for this service. */
   routeTemplate: z.string(),
+  resourceType: ResourceTypeSchema.default('http'),
+  toolName: z.string().nullable().optional(),
+  trust: TrustLevelSchema,
+  priceUnits: z.number().int().nonnegative(),
+  payTo: StellarAddressSchema,
+  sellerOwner: StellarAddressSchema,
+  listingId: z.string(),
+  params: z.record(z.string()).default({}),
   enabled: z.boolean(),
   maxCalls: z.number().int().positive(),
+  /** Set for providers whose requests fetch owner-supplied URLs (domain approval applies). */
+  requiresUrlApproval: z.boolean().default(false),
 });
 
 export const MissionServicesSchema = z.array(MissionServiceSchema);
 
 export const CreateMissionSchema = z.object({
-  name: z.string().min(1).max(120).default('Technology Signal Brief'),
+  name: z.string().min(1).max(120).default('Research Mission'),
   goal: z.string().min(10).max(2000),
-  category: NewsCategorySchema.default('tech'),
   totalBudgetUsdc: usdcAmountField('0.07'),
   maxPerRequestUsdc: usdcAmountField('0.03'),
-  maxArticles: z.number().int().min(1).max(2).default(2),
+  /** Maximum number of paid service calls the mission may settle. */
+  maxPurchases: z.number().int().min(1).max(5).default(DEFAULT_MAX_PURCHASES),
   expiryMinutes: z.number().int().min(5).max(120).default(30),
-  enabledServices: z.array(z.enum(['news', 'scrape'])).default(['news', 'scrape']),
-  requireDomainApproval: z.boolean().default(true),
+  /** Services the owner selected from live Bazaar discovery. */
+  services: z.array(MissionServiceSelectionSchema).min(1),
+  /** Legacy/optional: require per-URL domain approval for URL-fetching services. */
+  requireDomainApproval: z.boolean().default(false),
   note: z.string().max(500).optional(),
 });
 
@@ -186,17 +246,17 @@ export const MissionPolicySchema = z.object({
   network: z.literal('stellar:testnet'),
   assetContract: z.string().regex(/^C[A-Z0-9]{55}$/),
   scheme: z.literal('exact'),
-  providerOrigin: z.literal('https://xlm402.com'),
+  /** Seller origins this mission may pay; each must also have an approved recipient row. */
+  providerOrigins: z.array(z.string().url()),
   allowedRoutes: z.array(z.object({
-    serviceKey: ServiceKeySchema,
+    serviceKey: z.string(),
     method: z.enum(['GET', 'POST']),
     route: z.string(),
   })),
   approvedPayToAddresses: z.array(z.string().regex(/^G[A-Z0-9]{55}$/)),
   totalBudgetUnits: z.number().int().nonnegative(),
   maxPerRequestUnits: z.number().int().nonnegative(),
-  maxArticleExtractions: z.number().int().min(1).max(2),
-  allowedNewsCategories: z.array(z.enum(['tech', 'ai', 'global', 'economics', 'blockchain', 'politics', 'sports', 'business', 'science', 'entertainment', 'gaming', 'security', 'health'])),
+  maxPurchases: z.number().int().min(1).max(5),
   allowedArticleDomains: z.array(z.string()).optional(),
   requiresPerUrlApproval: z.boolean(),
   expiresAt: z.string().datetime({ offset: true }),
@@ -212,13 +272,12 @@ export const MissionSchema = z.object({
   id: z.string().uuid(),
   name: z.string(),
   goal: z.string(),
-  category: z.enum(['tech', 'ai', 'global', 'economics', 'blockchain', 'politics', 'sports', 'business', 'science', 'entertainment', 'gaming', 'security', 'health']),
   status: z.enum(['DRAFT', 'AWAITING_APPROVAL', 'APPROVED', 'RUNNING', 'COMPLETED', 'PAUSED', 'EXPIRED', 'FAILED']),
   totalBudgetUnits: z.number().int().nonnegative(),
   maxPerRequestUnits: z.number().int().nonnegative(),
   spentUnits: z.number().int().nonnegative().default(0),
   reservedUnits: z.number().int().nonnegative().default(0),
-  maxArticles: z.number().int().min(1).max(2),
+  maxPurchases: z.number().int().min(1).max(5).default(3),
   expiresAt: z.string().datetime({ offset: true }),
   createdAt: z.string().datetime({ offset: true }),
   approvedAt: z.string().datetime({ offset: true }).optional(),
@@ -239,7 +298,7 @@ export const PaymentAttemptSchema = z.object({
   missionId: z.string().uuid(),
   requestId: z.string(),
   providerOrigin: z.string(),
-  serviceKey: z.enum(['news', 'scrape']),
+  serviceKey: z.string(),
   httpMethod: z.enum(['GET', 'POST']),
   route: z.string(),
   resourceUrl: z.string().optional(),
@@ -261,6 +320,7 @@ export const PaymentAttemptSchema = z.object({
     'ASSET_NOT_ALLOWED',
     'SCHEME_NOT_ALLOWED',
     'RECIPIENT_NOT_APPROVED',
+    'TRUST_NOT_APPROVED',
     'ARTICLE_DOMAIN_NOT_APPROVED',
     'UNSAFE_URL',
     'INVALID_PAYMENT_CHALLENGE',
@@ -292,43 +352,6 @@ export const PaymentChallengeSchema = z.object({
 });
 
 export type PaymentChallenge = z.infer<typeof PaymentChallengeSchema>;
-
-// ============================================================================
-// Agent Schemas
-// ============================================================================
-
-export const ArticleCandidateSchema = z.object({
-  title: z.string(),
-  url: z.string().url(),
-  sourceDomain: z.string(),
-  publishedAt: z.string().optional(),
-  excerpt: z.string().optional(),
-  selectionReason: z.string(),
-  estimatedCostUnits: z.number().int().nonnegative().optional(),
-});
-
-export type ArticleCandidate = z.infer<typeof ArticleCandidateSchema>;
-
-export const NewsHeadlineSchema = z.object({
-  title: z.string(),
-  url: z.string().url(),
-  source: z.string(),
-  publishedAt: z.string().optional(),
-  excerpt: z.string().optional(),
-});
-
-export type NewsHeadline = z.infer<typeof NewsHeadlineSchema>;
-
-export const ScrapedArticleSchema = z.object({
-  url: z.string().url(),
-  title: z.string(),
-  content: z.string(),
-  metadata: z.record(z.unknown()).optional(),
-  links: z.array(z.string().url()).optional(),
-  jsonLd: z.unknown().optional(),
-});
-
-export type ScrapedArticle = z.infer<typeof ScrapedArticleSchema>;
 
 // ============================================================================
 // Report Schemas

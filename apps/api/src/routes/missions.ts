@@ -10,17 +10,14 @@ import * as schema from '../db/schema';
 import { eq, desc, and, count } from 'drizzle-orm';
 import { config } from '../config';
 import { missionCreationLimiter, missionExecutionLimiter } from '../security';
-import type {
-  MissionStatus,
-  NewsCategory} from '@orbitguard/shared';
+import type { MissionStatus } from '@orbitguard/shared';
 import {
   CreateMissionSchema,
   validateBudgetInputs,
   validateMissionExpiry,
-  validateMaxArticles,
   formatUSDC,
 } from '@orbitguard/shared';
-import { createMissionPolicy, approveRecipient, getMissionBudget, startMission, pauseMission, resumeMission, endMission } from '../services/policy';
+import { createMissionPolicy, persistMissionServices, approveDomain, rejectDomain, getMissionBudget, startMission, pauseMission, resumeMission, endMission } from '../services/policy';
 import { executeMission, resumeMissionAfterApproval } from '../services/agent';
 import { checkTestnetSetup } from '../services/stellar';
 import { getReportByMission, exportReportToMarkdown, exportReportToJSON } from '../services/reports';
@@ -131,13 +128,6 @@ export async function missionsRoutes(app: FastifyInstance) {
       });
     }
     
-    const articlesValidation = validateMaxArticles(data.maxArticles);
-    if (!articlesValidation.valid) {
-      return reply.code(400).send({
-        error: { code: 'VALIDATION_ERROR', message: articlesValidation.error, recoverable: true },
-      });
-    }
-    
     // Create mission
     // CreateMissionSchema already transformed the USDC strings into base units.
     const missionId = generateId();
@@ -150,18 +140,20 @@ export async function missionsRoutes(app: FastifyInstance) {
         id: missionId,
         name: data.name,
         goal: data.goal,
-        category: data.category,
         status: 'DRAFT',
         totalBudgetUnits,
         maxPerRequestUnits,
         spentUnits: 0,
         reservedUnits: 0,
-        maxArticles: data.maxArticles,
+        maxPurchases: data.maxPurchases,
         expiresAt,
         createdAt: nowISO(),
         policyVersion: 1,
       });
     });
+
+    // Persist the owner's service selections (disabled until approval).
+    await persistMissionServices(missionId, data.services);
     
     // Log event
     await db.insert(schema.runEvents).values({
@@ -255,21 +247,11 @@ export async function missionsRoutes(app: FastifyInstance) {
     const updates: Record<string, unknown> = {};
     if (parsed.data.name) updates.name = parsed.data.name;
     if (parsed.data.goal) updates.goal = parsed.data.goal;
-    if (parsed.data.category) updates.category = parsed.data.category;
     // CreateMissionSchema.partial() already transforms provided USDC strings to base units
     if (parsed.data.totalBudgetUsdc !== undefined) updates.totalBudgetUnits = parsed.data.totalBudgetUsdc;
     if (parsed.data.maxPerRequestUsdc !== undefined) updates.maxPerRequestUnits = parsed.data.maxPerRequestUsdc;
-    if (parsed.data.maxArticles) updates.maxArticles = parsed.data.maxArticles;
+    if (parsed.data.maxPurchases !== undefined) updates.maxPurchases = parsed.data.maxPurchases;
     if (parsed.data.expiryMinutes) updates.expiresAt = new Date(Date.now() + parsed.data.expiryMinutes * 60 * 1000).toISOString();
-    if (parsed.data.enabledServices) {
-      // Would need to update mission_services - simplified for now
-    }
-    if (typeof parsed.data.requireDomainApproval === 'boolean') {
-      // Stored in mission metadata or separate table
-    }
-    if (parsed.data.note !== undefined) {
-      // Store note
-    }
     
     if (Object.keys(updates).length > 0) {
       await db.update(schema.missions)
@@ -280,12 +262,15 @@ export async function missionsRoutes(app: FastifyInstance) {
     return { success: true };
   });
   
-  // Approve mission - creates policy and enables spending
+  // Approve mission - activates the owner's persisted service selections,
+  // approves each selected seller, and enables spending.
   app.post('/api/missions/:id/approve', async (request, reply) => {
     const { id } = request.params as { id: string };
+    const body = (request.body ?? {}) as { allowSettledListings?: boolean };
     
     const mission = await db.query.missions.findFirst({
       where: eq(schema.missions.id, id),
+      with: { services: true },
     });
     
     if (!mission) {
@@ -296,16 +281,35 @@ export async function missionsRoutes(app: FastifyInstance) {
       return reply.code(400).send({ error: { code: 'INVALID_STATE', message: 'Mission must be in draft or awaiting approval', recoverable: false } });
     }
     
-    // Create policy
+    const selectedServices = mission.services;
+    if (selectedServices.length === 0) {
+      return reply.code(400).send({
+        error: { code: 'NO_SERVICES', message: 'Mission has no selected services to approve', recoverable: false },
+      });
+    }
+    
+    // Settled-only listings (weakest trust) require explicit owner approval.
+    const settledOnly = selectedServices.filter((s) => s.trust === 'settled');
+    const allowSettled = body.allowSettledListings === true;
+    if (settledOnly.length > 0 && !allowSettled) {
+      return reply.code(400).send({
+        error: {
+          code: 'TRUST_APPROVAL_REQUIRED',
+          message: `${settledOnly.length} selected listing(s) have only "settled" trust. Re-approve with allowSettledListings=true to accept them.`,
+          recoverable: false,
+        },
+      });
+    }
+    
+    // Activate policy: enable selections + approve sellers + status APPROVED
     await createMissionPolicy({
       missionId: id,
-      totalBudgetUsdc: formatUSDC(mission.totalBudgetUnits),
-      maxPerRequestUsdc: formatUSDC(mission.maxPerRequestUnits),
-      maxArticles: mission.maxArticles,
-      expiryMinutes: Math.floor((new Date(mission.expiresAt).getTime() - Date.now()) / 60000),
-      enabledServices: ['news', 'scrape'], // From mission.services
-      requireDomainApproval: true,
-      category: mission.category as NewsCategory,
+      allowSettledListings: allowSettled,
+      services: selectedServices.map((s) => ({
+        serviceKey: s.serviceKey,
+        resourceUrl: s.routeTemplate,
+        payTo: s.payTo,
+      })),
     });
     
     // Log event
@@ -314,7 +318,17 @@ export async function missionsRoutes(app: FastifyInstance) {
       missionId: id,
       eventType: 'MISSION_APPROVED',
       status: 'SUCCESS',
-      message: 'Mission approved by owner',
+      message: `Mission approved by owner with ${selectedServices.length} service(s)`,
+      metadata: JSON.stringify({
+        services: selectedServices.map((s) => ({
+          serviceKey: s.serviceKey,
+          resourceUrl: s.routeTemplate,
+          trust: s.trust,
+          priceUnits: s.priceUnits,
+          payTo: s.payTo,
+        })),
+        allowSettledListings: allowSettled,
+      }),
       createdAt: nowISO(),
     });
     
@@ -437,26 +451,28 @@ export async function missionsRoutes(app: FastifyInstance) {
       return reply.code(400).send({ error: { code: 'INVALID_STATE', message: 'Mission not awaiting source approval', recoverable: false } });
     }
     
-    // Process approvals
+    // Process approvals: domain approvals only. Payment recipients are
+    // approved exclusively through the mission approval flow.
     for (const approval of approvals) {
       try {
         const url = new URL(approval.url);
-        const hostname = url.hostname;
-        
+        const hostname = url.hostname.toLowerCase();
+
         if (approval.approved) {
-          await approveRecipient({ missionId: id, publicAddress: hostname }); // Using approveRecipient for domain
-          // Note: should use a separate domain approval function
+          await approveDomain({ missionId: id, hostname, approvalType: 'domain' });
         } else {
-          await db.update(schema.approvedDomains)
-            .set({ active: false })
-            .where(and(
-              eq(schema.approvedDomains.missionId, id),
-              eq(schema.approvedDomains.hostname, hostname)
-            ));
+          await rejectDomain(id, hostname);
         }
       } catch {
-        // Invalid URL
+        // Invalid URL: ignore this entry
       }
+    }
+
+    if (mission.status === 'AWAITING_SOURCE_APPROVAL') {
+      await db
+        .update(schema.missions)
+        .set({ status: 'APPROVED' })
+        .where(eq(schema.missions.id, id));
     }
     
     return { success: true };
