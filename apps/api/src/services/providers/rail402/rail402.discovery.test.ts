@@ -11,7 +11,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { Rail402Client, Rail402ClientError } from './rail402.client';
 import { Rail402Provider } from './rail402.provider';
-import { normalizeDiscoveredService, serviceKeyFromItem } from './rail402.discovery';
+import { normalizeDiscoveredService, normalizeServices, serviceKeyFromItem } from './rail402.discovery';
 import type { DiscoveryItem } from './rail402.schemas';
 
 const NETWORK = 'stellar:testnet';
@@ -305,6 +305,15 @@ describe('Rail402 discovery normalization', () => {
     expect(service?.serviceKey).toBe('air_quality');
     expect(service?.toolName).toBe('air_quality');
     expect(service?.method).toBe('air_quality');
+  });
+
+  it('keeps multiple MCP tools published under one resource URL', () => {
+    const forecast = makeItem({ resource: 'https://demo.rail402.dev/mcp', type: 'mcp' });
+    forecast.rail402!.toolName = 'forecast';
+    const air = makeItem({ resource: 'https://demo.rail402.dev/mcp', type: 'mcp' });
+    air.rail402!.toolName = 'air_quality';
+    const normalized = normalizeServices([forecast, air], NETWORK, USDC_SAC);
+    expect(normalized.map((s) => s.serviceKey)).toEqual(['forecast', 'air_quality']);
   });
 
   it('serviceKeyFromItem sanitizes dynamic route segments', () => {

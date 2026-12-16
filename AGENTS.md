@@ -10,7 +10,7 @@ It lets a person approve a research mission and a strict purchasing policy, then
 - Single-user Testnet workspace
 - Mission creation with budget, per-request cap, expiry, max articles
 - Human approval of purchase plan before execution
-- Guarded x402 buyer client for XLM402 Testnet services (News + Scrape)
+- Guarded x402 buyer client for Rail402 Bazaar services (Stellar Testnet, `exact` scheme)
 - Research agent: fetch headlines → select articles → extract → generate report
 - Itemized audit ledger with settlement evidence
 - Budget exhaustion demonstration (4th request denied)

@@ -6,6 +6,37 @@
 
 ---
 
+# Provider migration: XLM402 → Rail402 (16 December 2026)
+
+The original build brief in this document specified **XLM402** (`https://xlm402.com`) as the paid
+service provider. During development, XLM402's origin returned **Cloudflare HTTP 522 (connection
+timed out)** — recorded on 2026-12-16 at 16:48:47 UTC with Cloudflare Ray ID `a6af2d0098cbedf4`
+(original screenshot preserved at `docs/evidence/xlm402-cloudflare-522.png`; incident history in
+`docs/evidence/PROVIDER_MIGRATION.md`). The outage prevented reliable live integration testing.
+
+OrbitGuard therefore migrated the **external paid-service provider** to the **Rail402 Stellar
+Testnet Bazaar** (`https://testnet.rail402.dev`, paid demo seller at `https://demo.rail402.dev`).
+Everything else was retained: mission architecture, owner approval, pre-sign policy gate, atomic
+budget reservations, x402 v2 `exact` payments, Circle Testnet USDC SAC, settlement verification and
+the audit ledger. The payment engine remains provider-agnostic — it validates whatever x402
+challenge the seller presents; Rail402 lives only in the marketplace adapter
+(`apps/api/src/services/providers/rail402/`).
+
+Sections below that still mention XLM402 endpoints, prices or routes are **historical design
+material**. The authoritative current integration is:
+
+- Discovery: `GET https://testnet.rail402.dev/discovery/resources` and `/discovery/search`
+  (always scoped to `stellar:testnet`; pubnet listings can never enter a mission).
+- Purchases: seller's live HTTP 402 challenge → OrbitGuard policy → server-side signing →
+  facilitator settlement → `PAYMENT-RESPONSE` → Horizon verification.
+- Demo mission: "Lagos City Intelligence Brief" (current weather from
+  `https://demo.rail402.dev/weather`, 0.001 Testnet USDC, domain-verified listing).
+
+Verified live Testnet settlements from the migrated flow are recorded in `BUILD_STATUS.md` with
+their transaction hashes.
+
+---
+
 # 0. Your role and working rules
 
 You are the lead product engineer, backend engineer, Stellar integration engineer, frontend designer, QA engineer, and technical writer for this project.
@@ -31,7 +62,7 @@ The project is not done until all of the following are true:
 
 - A person can create a research mission in the dark-themed web app.
 - The person can review the proposed service purchases and approve the mission.
-- The app can call a real XLM402 paid endpoint on Stellar Testnet using the x402 buyer flow.
+- The app can call a real Rail402 Bazaar paid endpoint on Stellar Testnet using the x402 buyer flow.
 - The backend inspects each payment challenge and rejects disallowed requests before the payment signer signs.
 - The agent can obtain technology headlines, select suitable article URLs, request paid article extraction, and produce a useful research brief.
 - A deliberately attempted purchase that exceeds the remaining mission budget is denied before signing/settlement.
@@ -80,7 +111,7 @@ OrbitGuard turns an open-ended instruction into a controlled procurement workflo
 1. **Define a mission.** The owner writes the research goal and chooses a category.
 2. **Create a purchase plan.** OrbitGuard proposes the exact paid API calls it expects to make, with maximum prices and a total budget.
 3. **Approve the policy.** The owner approves the allowed providers, routes, domain rules, limits, and expiry.
-4. **Execute.** The agent obtains data using XLM402 paid endpoints. Each x402 payment challenge is checked by the policy engine before a server-side signer can authorize it.
+4. **Execute.** The agent obtains data using Rail402 Bazaar paid endpoints. Each x402 payment challenge is checked by the policy engine before a server-side signer can authorize it.
 5. **Deliver.** The agent produces a readable report with citations to the original sources.
 6. **Account.** OrbitGuard records each quote, policy decision, purchase result, amount, and available settlement evidence.
 
@@ -138,84 +169,71 @@ Do not spend the week polishing a pitch deck while the payment integration is br
 
 The default demonstration mission is:
 
-**Mission title:** Technology Signal Brief  
-**Goal:** “Find the latest important technology developments, inspect two relevant original articles, and prepare a concise evidence-based briefing. Highlight the key developments, why they matter, and include source links.”
+**Mission title:** Lagos City Intelligence Brief
+**Goal:** "Prepare a concise city intelligence brief for Lagos using current weather and any available air-quality information. Purchase the relevant information from approved services, summarize the findings and provide a receipt for every paid resource."
 
-Use the following live XLM402 Testnet services:
+The service inventory is discovered live from the Rail402 Testnet Bazaar — never hardcoded. As of
+2026-12-16 the purchasable `stellar:testnet` / `exact` / Circle-Testnet-USDC listings include:
 
-### Service A — XLM402 Technology News
+### Service A — Current weather (demo seller)
 
-- Provider: `https://xlm402.com`
-- Method: `GET`
-- Testnet route: `/testnet/news/tech`
-- Example query parameters: `limit=12&max_per_feed=6`
-- The published documentation lists this Testnet route at **$0.01 USDC** per request.
-- It returns aggregated technology headlines and source information. The agent uses the returned article links to select candidates for deeper reading.
+- Resource: `https://demo.rail402.dev/weather`
+- Method: `GET`, query parameter `city` (seller-declared schema)
+- Listed price: **0.001 USDC** (atomic `10000`), trust `domain_verified`, 790+ settlements
+- Owner/payTo: `GBSVTVRQ4AEFRNGH2MIOOWZSAVLZKOKNKI4UAGSMBZSNRP4I3FL3ELYP`
 
-### Service B — XLM402 Public-page Scrape
+### Service B — Translation (optional, POST)
 
-- Provider: `https://xlm402.com`
-- Method: `POST`
-- Testnet route: `/testnet/scrape/extract`
-- Example JSON body:
+- Resource: `https://demo.rail402.dev/translate`, listed price **0.002 USDC**, `domain_verified`
 
-```json
-{
-  "url": "https://example.com/a-public-article",
-  "format": "markdown",
-  "include_links": true,
-  "include_metadata": true,
-  "include_json_ld": true,
-  "max_chars": 12000
-}
-```
+### Service C — Air quality / forecast (MCP tools, optional)
 
-- The published documentation lists this Testnet route at **$0.03 USDC** per request.
-- Use two article URLs selected from the paid news response, subject to the approved domain rules.
+- Resource: `https://demo.rail402.dev/mcp` with tools `air_quality` and `forecast`,
+  listed price **0.001 USDC** each, `domain_verified`. Purchased as JSON-RPC `tools/call`
+  through the same guarded payment path.
 
 ### Expected demonstration spend
 
-The published prices suggest this simple run:
-
-| Purchase | Expected published price |
+| Purchase | Listed price |
 |---|---:|
-| Technology news request | $0.01 USDC |
-| Scrape article 1 | $0.03 USDC |
-| Scrape article 2 | $0.03 USDC |
-| **Expected total** | **$0.07 USDC** |
+| Current weather (Lagos) | 0.001 USDC |
+| **Expected total (primary demo)** | **0.001 USDC** |
 
-Set the demo mission total budget to **$0.07 USDC** and the per-request ceiling to **$0.03 USDC**. Prices above are for planning only. At execution time, always use the exact amount in the live x402 payment challenge. Never hard-code the amount as the amount to be signed.
+Set the demo mission total budget to **0.001–0.005 USDC** and the per-purchase ceiling to match.
+Listed prices are planning metadata only; at execution time the exact amount in the live x402
+challenge is authoritative and is re-validated by policy before signing.
 
-After the three approved requests succeed, run a deliberate fourth paid request or a policy test for another $0.03 request. It must be denied **before the signing function is invoked** because no budget remains. Do not send an over-budget payment to the facilitator and hope it rejects it. OrbitGuard must block it first.
+After the approved purchase(s) settle, run a deliberate second purchase on a mission whose budget
+covers only the first purchase. It must be denied **before the signing function is invoked**
+(`MISSION_BUDGET_EXHAUSTED`), with the denial written to the audit ledger. Do not send an
+over-budget payment to the facilitator and hope it rejects it. OrbitGuard must block it first.
 
-The final UI should show:
+The final UI shows:
 
-- $0.07 USDC spent (only if all three purchases actually settle successfully).
-- $0.00 USDC remaining.
-- Three successful paid service requests.
-- The fourth request denied by policy, with reason `MISSION_BUDGET_EXHAUSTED`.
-- A completed research report with source links.
-- Actual transaction/settlement evidence where supplied by the x402 response and verifiable on Stellar.
+- The settled purchase(s) with amounts equal to the live challenge amounts.
+- Remaining budget after settlement.
+- Denied requests with reason `MISSION_BUDGET_EXHAUSTED` and zero signer invocations.
+- A completed deliverable report with per-resource sections and itemized receipts.
+- Actual settlement transaction hashes, verified on Stellar Testnet via Horizon.
 
-If the live price differs, calculate the required total from the live quote and adjust the demo mission budget before owner approval. Never change a quoted price silently after approval.
+If the live price differs, recalculate the mission budget from the live listing before owner
+approval. Never change a quoted price silently after approval.
 
-## Other documented XLM402 Testnet services
+## Discovering the catalog live
 
-These are optional; do not add them to the first demo unless the main flow is complete:
+The source catalogue and payment manifest can change. At startup and during live testing, inspect:
 
-- News categories include `tech`, `ai`, `global`, `economics`, `blockchain`, `politics`, `sports`, `business`, `science`, `entertainment`, `gaming`, `security`, and `health`. Use only relevant categories for research missions.
-- Weather forecast/archives are documented for Testnet and can be a later demo.
-- `/testnet/collect/run` is documented at $0.08 USDC, but it is too expensive for the initial $0.07 demo and should not be used by default.
-- Chat and image generation are documented as **mainnet-only** on XLM402. Do not use them in the Testnet demo.
-
-The source's catalogue and payment manifest can change. At startup and during live testing, inspect:
-
-- `GET https://xlm402.com/health`
-- `GET https://xlm402.com/api/catalog`
-- `GET https://xlm402.com/.well-known/x402`
+- `GET https://testnet.rail402.dev/health`
+- `GET https://testnet.rail402.dev/ready`
+- `GET https://testnet.rail402.dev/supported`
+- `GET https://testnet.rail402.dev/discovery/resources?network=stellar:testnet&scheme=exact`
+- `GET https://testnet.rail402.dev/discovery/search?query=...`
 - The actual Testnet endpoint's initial HTTP 402 challenge
 
-The actual 402 challenge is the source of truth for the payment requirement. If a route is no longer available or no longer advertises Stellar Testnet USDC, disable it in the UI and explain why.
+The actual 402 challenge is the source of truth for the payment requirement. Listings on other
+networks (the hosted catalog also serves `stellar:pubnet`) are filtered out by the adapter and can
+never enter a mission. If a route is no longer available or no longer advertises Stellar Testnet
+USDC, disable it in the UI and explain why.
 
 ---
 

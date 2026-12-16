@@ -42,13 +42,13 @@ CREATE TABLE IF NOT EXISTS missions (
   id TEXT PRIMARY KEY,
   name TEXT NOT NULL,
   goal TEXT NOT NULL,
-  category TEXT NOT NULL,
   status TEXT NOT NULL,
   total_budget_units INTEGER NOT NULL,
   max_per_request_units INTEGER NOT NULL,
   spent_units INTEGER NOT NULL DEFAULT 0,
   reserved_units INTEGER NOT NULL DEFAULT 0,
-  max_articles INTEGER NOT NULL,
+  max_purchases INTEGER NOT NULL DEFAULT 3,
+  allow_settled_listings INTEGER NOT NULL DEFAULT 0,
   expires_at TEXT NOT NULL,
   created_at TEXT NOT NULL,
   approved_at TEXT,
@@ -65,8 +65,17 @@ CREATE TABLE IF NOT EXISTS mission_services (
   service_key TEXT NOT NULL,
   http_method TEXT NOT NULL,
   route_template TEXT NOT NULL,
+  resource_type TEXT NOT NULL DEFAULT 'http',
+  tool_name TEXT,
+  trust TEXT NOT NULL,
+  price_units INTEGER NOT NULL,
+  pay_to TEXT NOT NULL,
+  seller_owner TEXT NOT NULL,
+  listing_id TEXT NOT NULL,
+  params TEXT NOT NULL DEFAULT '{}',
   enabled INTEGER NOT NULL DEFAULT 1,
-  max_calls INTEGER NOT NULL
+  max_calls INTEGER NOT NULL,
+  requires_url_approval INTEGER NOT NULL DEFAULT 0
 );
 
 -- Approved Recipients

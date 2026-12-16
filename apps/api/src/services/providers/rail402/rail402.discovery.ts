@@ -101,7 +101,7 @@ export function normalizeDiscoveredService(
   };
 }
 
-/** Normalize a list of items, skipping unpurchasable ones, deduped by resource. */
+/** Normalize a list of items, skipping unpurchasable ones, deduped per resource+tool. */
 export function normalizeServices(
   items: DiscoveryItem[],
   network: string,
@@ -112,7 +112,9 @@ export function normalizeServices(
   for (const item of items) {
     const service = normalizeDiscoveredService(item, network, asset);
     if (!service) continue;
-    const key = `${service.resourceUrl}::${service.network}`;
+    // MCP endpoints publish one item per tool under the same resource URL, so
+    // the service slug (tool name) must be part of the identity.
+    const key = `${service.resourceUrl}::${service.network}::${service.serviceKey}`;
     if (seen.has(key)) continue;
     seen.add(key);
     out.push(service);
