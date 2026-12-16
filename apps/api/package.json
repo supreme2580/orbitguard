@@ -15,6 +15,7 @@
     "db:push": "tsx src/db/push.ts",
     "db:studio": "tsx src/db/studio.ts",
     "setup:testnet": "tsx scripts/setup-testnet.ts",
+    "rotate:testnet": "tsx scripts/rotate-testnet-identity.ts",
     "check-testnet": "tsx scripts/check-testnet.ts"
   },
   "dependencies": {
