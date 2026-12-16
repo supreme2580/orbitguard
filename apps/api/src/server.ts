@@ -72,6 +72,24 @@ async function registerPlugins() {
     keyGenerator: (req) => req.ip,
   });
 
+  // Tolerate empty bodies on JSON requests (approve/run/pause send no body,
+  // but clients still set Content-Type: application/json).
+  app.addContentTypeParser(
+    'application/json',
+    { parseAs: 'string' },
+    (_req, body: string, done) => {
+      if (!body || body.trim() === '') {
+        done(null, {});
+        return;
+      }
+      try {
+        done(null, JSON.parse(body));
+      } catch (err) {
+        done(err as Error, undefined);
+      }
+    }
+  );
+
   // Request validation hook
   app.addHook('preHandler', async (request, reply) => {
     // Reject mainnet
@@ -81,8 +99,10 @@ async function registerPlugins() {
       });
     }
     
-    // Validate content type for mutating requests
-    if (['POST', 'PATCH', 'PUT'].includes(request.method)) {
+    // Only require JSON content-type when a body is actually being sent
+    const hasBody = Number(request.headers['content-length'] ?? 0) > 0 ||
+      request.headers['transfer-encoding'] !== undefined;
+    if (hasBody && ['POST', 'PATCH', 'PUT'].includes(request.method)) {
       const contentType = request.headers['content-type'];
       if (!contentType?.includes('application/json')) {
         return reply.code(400).send({

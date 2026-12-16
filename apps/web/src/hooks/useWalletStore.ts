@@ -5,7 +5,7 @@ interface WalletState {
   connected: boolean;
   publicAddress: string | null;
   usdcBalance: string;
-  usdcBalanceUnits: bigint;
+  usdcBalanceUnits: number;
   hasTrustline: boolean;
   xlmBalance: string;
   loading: boolean;
@@ -17,11 +17,11 @@ const API_BASE = '/api';
 
 export const useWalletStore = create<WalletState>()(
   persist(
-    (set, get) => ({
+    (set) => ({
       connected: false,
       publicAddress: null,
       usdcBalance: '0.00',
-      usdcBalanceUnits: 0n,
+      usdcBalanceUnits: 0,
       hasTrustline: false,
       xlmBalance: '0.0000000',
       loading: false,
@@ -38,7 +38,7 @@ export const useWalletStore = create<WalletState>()(
             connected: data.configured,
             publicAddress: data.publicAddress,
             usdcBalance: data.usdcBalance || '0.00',
-            usdcBalanceUnits: BigInt(data.usdcBalanceUnits || 0),
+            usdcBalanceUnits: Number(data.usdcBalanceUnits || 0),
             hasTrustline: data.hasTrustline,
             xlmBalance: data.xlmBalance || '0.0000000',
             loading: false,
@@ -58,7 +58,7 @@ export const useWalletStore = create<WalletState>()(
         connected: state.connected,
         publicAddress: state.publicAddress,
         usdcBalance: state.usdcBalance,
-        usdcBalanceUnits: state.usdcBalanceUnits.toString(),
+        usdcBalanceUnits: state.usdcBalanceUnits,
         hasTrustline: state.hasTrustline,
         xlmBalance: state.xlmBalance,
       }),

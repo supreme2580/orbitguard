@@ -3,6 +3,9 @@
  * 
  * Creates all tables if they don't exist.
  * Run with: pnpm db:push
+ * 
+ * Note: In test environment (NODE_ENV=test), uses in-memory database
+ * so this script is a no-op for tests.
  */
 
 import '../scripts/load-env';
@@ -19,6 +22,13 @@ const __dirname = dirname(__filename);
 const config = {
   databaseUrl: process.env.DATABASE_URL || 'file:./data/orbitguard.sqlite',
 };
+
+// Skip table creation in test environment (uses in-memory DB)
+const isTest = process.env.NODE_ENV === 'test' || process.env.VITEST;
+if (isTest) {
+  console.log('🧪 Test environment detected - skipping table creation (using in-memory DB)');
+  process.exit(0);
+}
 
 // Ensure data directory exists
 const dbPath = config.databaseUrl.replace('file:', '');

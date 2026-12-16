@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
-import { Search, Filter, Download, Loader2, AlertCircle, CheckCircle, XCircle, Clock, DollarSign, Hash, ExternalLink, ChevronLeft, ChevronRight } from 'lucide-react';
+import { AlertCircle, Hash, ChevronLeft, ChevronRight } from 'lucide-react';
 import { activityApi } from '../lib/api';
-import { formatUSDC, formatRelativeTime, PaymentStatus } from '@orbitguard/shared';
+import { formatRelativeTime, PaymentStatus } from '@orbitguard/shared';
 
 const paymentStatusConfig: Record<PaymentStatus, { label: string; color: string }> = {
   QUOTED: { label: 'Quoted', color: 'badge-neutral' },
@@ -80,7 +80,6 @@ export function ActivityPage() {
   const items = data?.items || [];
   const total = data?.total || 0;
   const page = data?.page || 1;
-  const pageSize = data?.pageSize || 50;
   const totalPages = data?.totalPages || 1;
   
   return (
@@ -132,7 +131,7 @@ export function ActivityPage() {
         {items.length === 0 ? (
           <div className="p-12 text-center">
             <Hash className="w-12 h-12 text-text-muted mx-auto mb-4" />
-            <h3 className="text-text font-medium mb-2">No activity</h3>
+            <h3 className="text-text font-medium mb-2">No activity yet</h3>
             <p className="text-text-secondary">Run a mission to see activity here.</p>
           </div>
         ) : (

@@ -1,7 +1,7 @@
 import { Outlet, NavLink, useLocation } from 'react-router-dom';
-import { LayoutDashboard, FileText, Server, Activity, Settings, Copy, ChevronRight, Shield } from 'lucide-react';
+import { LayoutDashboard, Server, Activity, Settings, Copy, ChevronRight, Shield } from 'lucide-react';
 import { useWalletStore } from '../hooks/useWalletStore';
-import { formatUSDC, shortAddress } from '@orbitguard/shared';
+import { shortAddress } from '@orbitguard/shared';
 import { useEffect } from 'react';
 
 const navigation = [
@@ -12,7 +12,12 @@ const navigation = [
 
 export function Layout() {
   const location = useLocation();
-  const { wallet, fetchWallet } = useWalletStore();
+  const { 
+    connected, 
+    publicAddress, 
+    usdcBalance, 
+    fetchWallet 
+  } = useWalletStore();
   
   useEffect(() => {
     fetchWallet();
@@ -61,16 +66,16 @@ export function Layout() {
         <div className="p-4 border-t border-border space-y-3">
           <div className="flex items-center justify-between">
             <span className="text-xs font-medium text-text-muted uppercase tracking-wider">Wallet</span>
-            <span className={`badge ${wallet.connected ? 'badge-success' : 'badge-warning'}`}>
-              {wallet.connected ? 'Connected' : 'Needs Setup'}
+            <span className={`badge ${connected ? 'badge-success' : 'badge-warning'}`}>
+              {connected ? 'Connected' : 'Needs Setup'}
             </span>
           </div>
           
-          {wallet.publicAddress && (
+          {publicAddress && (
             <div className="flex items-center gap-2">
-              <code className="truncate-address flex-1 tabular-nums">{shortAddress(wallet.publicAddress)}</code>
+              <code className="truncate-address flex-1 tabular-nums">{shortAddress(publicAddress)}</code>
               <button
-                onClick={() => navigator.clipboard.writeText(wallet.publicAddress!)}
+                onClick={() => navigator.clipboard.writeText(publicAddress)}
                 className="btn-ghost p-1.5"
                 aria-label="Copy address"
                 title="Copy address"
@@ -82,11 +87,11 @@ export function Layout() {
           
           <div className="flex items-center justify-between text-sm">
             <span className="text-text-secondary">USDC Balance</span>
-            <span className="tabular-nums font-medium text-text">{wallet.usdcBalance || 'Unavailable'}</span>
+            <span className="tabular-nums font-medium text-text">{usdcBalance || 'Unavailable'}</span>
           </div>
           
           <a
-            href={wallet.publicAddress ? `https://stellar.expert/explorer/testnet/account/${wallet.publicAddress}` : '#'}
+            href={publicAddress ? `https://stellar.expert/explorer/testnet/account/${publicAddress}` : '#'}
             target="_blank"
             rel="noopener noreferrer"
             className="btn-ghost w-full justify-start text-xs"

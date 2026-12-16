@@ -11,7 +11,7 @@ import { PaymentRequirements } from '@x402/fetch';
 import { config } from '../../config';
 import { db, withTransaction, generateId, nowISO } from '../../db';
 import * as schema from '../../db/schema';
-import { eq, and, sql } from 'drizzle-orm';
+import { eq, and, count } from 'drizzle-orm';
 import {
   parseUSDC,
   formatUSDC,
@@ -199,14 +199,14 @@ export async function checkPaymentPolicy(
   }
   
   // 9. Validate amount
-  let amountUnits: bigint;
+  let amountUnits: number;
   try {
     amountUnits = parseUSDC(challenge.amount);
   } catch {
     return { allowed: false, denialCode: 'INVALID_PAYMENT_CHALLENGE', message: 'Invalid amount format' };
   }
   
-  if (amountUnits <= 0n) {
+  if (amountUnits <= 0) {
     return { allowed: false, denialCode: 'INVALID_PAYMENT_CHALLENGE', message: 'Amount must be positive' };
   }
   
@@ -251,10 +251,11 @@ export async function checkPaymentPolicy(
   }
   
   // 14. Check request count limits
-  const settledCount = await db.$count(schema.paymentAttempts, and(
+  const settledCountResult = await db.select({ count: count() }).from(schema.paymentAttempts).where(and(
     eq(schema.paymentAttempts.missionId, missionId),
     eq(schema.paymentAttempts.status, 'SETTLED')
   ));
+  const settledCount = settledCountResult[0]?.count || 0;
   
   if (settledCount >= 3) { // Max 3 successful requests in demo
     return { allowed: false, denialCode: 'REQUEST_LIMIT_REACHED', message: 'Maximum successful requests reached' };
@@ -262,11 +263,12 @@ export async function checkPaymentPolicy(
   
   // 15. Check article extraction limit
   if (options.serviceKey === 'scrape') {
-    const scrapeCount = await db.$count(schema.paymentAttempts, and(
+    const scrapeCountResult = await db.select({ count: count() }).from(schema.paymentAttempts).where(and(
       eq(schema.paymentAttempts.missionId, missionId),
       eq(schema.paymentAttempts.serviceKey, 'scrape'),
       eq(schema.paymentAttempts.status, 'SETTLED')
     ));
+    const scrapeCount = scrapeCountResult[0]?.count || 0;
     
     if (scrapeCount >= mission.maxArticles) {
       return { allowed: false, denialCode: 'REQUEST_LIMIT_REACHED', message: 'Maximum article extractions reached' };
@@ -378,7 +380,7 @@ function validateArticleUrl(urlString: string): { valid: boolean; reason?: strin
 /**
  * Atomically reserve budget for a payment
  */
-async function reserveBudget(missionId: string, amountUnits: bigint, reservationId: string): Promise<void> {
+async function reserveBudget(missionId: string, amountUnits: number, reservationId: string): Promise<void> {
   await withTransaction(async (tx) => {
     // Check and update in single transaction
     const mission = await tx.query.missions.findFirst({
@@ -395,7 +397,6 @@ async function reserveBudget(missionId: string, amountUnits: bigint, reservation
     await tx.update(schema.missions)
       .set({ 
         reservedUnits: mission.reservedUnits + amountUnits,
-        updatedAt: nowISO(), // Note: schema doesn't have updatedAt, using SQL
       })
       .where(eq(schema.missions.id, missionId));
   });
@@ -406,7 +407,7 @@ async function reserveBudget(missionId: string, amountUnits: bigint, reservation
  */
 export async function confirmSettlement(
   missionId: string,
-  amountUnits: bigint,
+  amountUnits: number,
   paymentAttemptId: string
 ): Promise<void> {
   await withTransaction(async (tx) => {
@@ -437,7 +438,7 @@ export async function confirmSettlement(
  */
 export async function releaseReservation(
   missionId: string,
-  amountUnits: bigint,
+  amountUnits: number,
   paymentAttemptId: string
 ): Promise<void> {
   await withTransaction(async (tx) => {
@@ -467,7 +468,7 @@ export async function releaseReservation(
  */
 export async function markUncertain(
   missionId: string,
-  amountUnits: bigint,
+  amountUnits: number,
   paymentAttemptId: string
 ): Promise<void> {
   await withTransaction(async (tx) => {
@@ -521,7 +522,7 @@ export async function executeGuardedPayment(
     httpMethod: options.httpMethod,
     route: options.route,
     resourceUrl: options.resourceUrl,
-    amountUnits: 0n, // Will be updated after challenge
+    amountUnits: 0, // Will be updated after challenge
     assetContract: await getTestnetUSDCSAC(),
     network: STELLAR_TESTNET_NETWORK,
     scheme: X402_SCHEME_EXACT,

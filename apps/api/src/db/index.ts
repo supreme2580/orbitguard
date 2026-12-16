@@ -1,28 +1,32 @@
 /**
  * OrbitGuard Database Connection
  * 
- * SQLite with Drizzle ORM. Better-sqlite3 for synchronous operations.
+ * SQLite with Drizzle ORM. Uses in-memory database for tests.
  */
-
-import '../scripts/load-env';
 
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import * as schema from './schema';
 import { config } from '../config';
 import { mkdirSync } from 'fs';
-import { dirname } from 'path';
+import { dirname, resolve } from 'path';
 import { fileURLToPath } from 'url';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
 
-// Ensure data directory exists
-const dbPath = config.databaseUrl.replace('file:', '');
-mkdirSync(dirname(dbPath), { recursive: true });
+// Determine database path based on environment
+// Use in-memory database for tests to ensure isolation
+const isTest = process.env.NODE_ENV === 'test' || process.env.VITEST;
+const dbPath = isTest ? ':memory:' : (config.databaseUrl.replace('file:', '') || resolve(__dirname, '../../data/orbitguard.sqlite'));
+
+// Ensure data directory exists for file-based database
+if (!isTest) {
+  mkdirSync(dirname(dbPath), { recursive: true });
+}
 
 // Create SQLite database with WAL mode for better concurrency
-const sqlite = new Database(dbPath);
+export const sqlite = new Database(dbPath);
 sqlite.pragma('journal_mode = WAL');
 sqlite.pragma('foreign_keys = ON');
 sqlite.pragma('busy_timeout = 5000');
@@ -43,25 +47,48 @@ export function nowISO(): string {
   return new Date().toISOString();
 }
 
-// Transaction helper with retry logic
+// Transaction helper for async application code.
+// better-sqlite3 transactions are synchronous and cannot contain async callbacks,
+// so transaction boundaries are managed explicitly around the awaited operation.
 export async function withTransaction<T>(
   fn: (tx: typeof db) => Promise<T>,
   retries = 3
 ): Promise<T> {
   let lastError: Error | undefined;
-  
+
   for (let attempt = 0; attempt < retries; attempt++) {
     try {
-      return await db.transaction(fn);
+      sqlite.exec('BEGIN IMMEDIATE');
+
+      try {
+        const result = await fn(db);
+        sqlite.exec('COMMIT');
+        return result;
+      } catch (error) {
+        try {
+          sqlite.exec('ROLLBACK');
+        } catch {
+          // Preserve the original operation error.
+        }
+        throw error;
+      }
     } catch (error) {
       lastError = error as Error;
-      if (attempt < retries - 1) {
-        // Wait before retry with exponential backoff
-        await new Promise(resolve => setTimeout(resolve, Math.pow(2, attempt) * 50));
+
+      // Only retry transient SQLite lock errors, never application/database errors.
+      const message = lastError.message.toLowerCase();
+      const isTransient = message.includes('sqlite_busy') ||
+        message.includes('database is locked') ||
+        message.includes('database table is locked');
+
+      if (!isTransient || attempt === retries - 1) {
+        throw lastError;
       }
+
+      await new Promise(resolve => setTimeout(resolve, Math.pow(2, attempt) * 50));
     }
   }
-  
+
   throw lastError;
 }
 
@@ -72,5 +99,32 @@ export function checkConnection(): boolean {
     return true;
   } catch {
     return false;
+  }
+}
+
+// Test helper: clear all tables (for test isolation)
+export async function clearTestData(): Promise<void> {
+  if (process.env.NODE_ENV !== 'test' && !process.env.VITEST) {
+    console.warn('clearTestData() called outside test environment');
+    return;
+  }
+  
+  const tables = [
+    'run_events',
+    'payment_attempts',
+    'agent_runs',
+    'reports',
+    'approved_domains',
+    'approved_recipients',
+    'mission_services',
+    'missions',
+  ];
+  
+  for (const table of tables) {
+    try {
+      sqlite.exec(`DELETE FROM ${table};`);
+    } catch {
+      // Table might not exist
+    }
   }
 }

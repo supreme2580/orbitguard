@@ -10,7 +10,7 @@ export default defineConfig({
   plugins: [react()],
   resolve: {
     alias: {
-      '@orbitguard/shared': path.resolve(__dirname, '../packages/shared/src'),
+      '@orbitguard/shared': path.resolve(__dirname, '../../packages/shared/src/index.ts'),
       '@orbitguard/web': path.resolve(__dirname, './src'),
     },
   },

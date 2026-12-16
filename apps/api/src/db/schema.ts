@@ -13,7 +13,6 @@ import {
   index,
 } from 'drizzle-orm/sqlite-core';
 import { relations } from 'drizzle-orm';
-import { USDC_BASE_UNITS_PER_USDC } from '@orbitguard/shared';
 
 // ============================================================================
 // Missions
@@ -25,10 +24,10 @@ export const missions = sqliteTable('missions', {
   goal: text('goal').notNull(),
   category: text('category').notNull(),
   status: text('status').notNull(),
-  totalBudgetUnits: integer('total_budget_units', { mode: 'bigint' }).notNull(),
-  maxPerRequestUnits: integer('max_per_request_units', { mode: 'bigint' }).notNull(),
-  spentUnits: integer('spent_units', { mode: 'bigint' }).notNull().default(0),
-  reservedUnits: integer('reserved_units', { mode: 'bigint' }).notNull().default(0),
+  totalBudgetUnits: integer('total_budget_units').notNull(),
+  maxPerRequestUnits: integer('max_per_request_units').notNull(),
+  spentUnits: integer('spent_units').notNull().default(0),
+  reservedUnits: integer('reserved_units').notNull().default(0),
   maxArticles: integer('max_articles').notNull(),
   expiresAt: text('expires_at').notNull(),
   createdAt: text('created_at').notNull(),
@@ -130,7 +129,7 @@ export const paymentAttempts = sqliteTable('payment_attempts', {
   httpMethod: text('http_method').notNull(),
   route: text('route').notNull(),
   resourceUrl: text('resource_url'),
-  amountUnits: integer('amount_units', { mode: 'bigint' }).notNull(),
+  amountUnits: integer('amount_units').notNull(),
   assetContract: text('asset_contract').notNull(),
   network: text('network').notNull(),
   scheme: text('scheme').notNull(),
@@ -248,15 +247,3 @@ export type NewRunEvent = typeof runEvents.$inferInsert;
 
 export type Report = typeof reports.$inferSelect;
 export type NewReport = typeof reports.$inferInsert;
-
-// ============================================================================
-// Helper: USDC Display
-// ============================================================================
-
-export function formatUnits(units: bigint): string {
-  const whole = units / USDC_BASE_UNITS_PER_USDC;
-  const fractional = units % USDC_BASE_UNITS_PER_USDC;
-  if (fractional === 0n) return `${whole}.00`;
-  const fracStr = fractional.toString().padStart(7, '0').replace(/0+$/, '');
-  return `${whole}.${fracStr}`;
-}

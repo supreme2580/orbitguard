@@ -7,5 +7,10 @@ export default defineConfig({
     globals: true,
     testTimeout: 10000,
     hookTimeout: 10000,
+    env: {
+      NODE_ENV: 'test',
+    },
+    // Load env file before tests
+    setupFiles: ['src/test/setup.ts'],
   },
 });

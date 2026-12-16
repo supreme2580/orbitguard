@@ -189,7 +189,7 @@ export async function getMissionPolicy(missionId: string) {
 /**
  * Check if mission can spend (status, expiry, budget)
  */
-export async function canMissionSpend(missionId: string, amountUnits: bigint): Promise<{ allowed: boolean; reason?: string }> {
+export async function canMissionSpend(missionId: string, amountUnits: number): Promise<{ allowed: boolean; reason?: string }> {
   const mission = await db.query.missions.findFirst({
     where: eq(schema.missions.id, missionId),
   });
@@ -231,7 +231,9 @@ export async function getMissionBudget(missionId: string) {
     availableUnits: mission.totalBudgetUnits - mission.spentUnits - mission.reservedUnits,
     maxPerRequest: formatUSDC(mission.maxPerRequestUnits),
     maxPerRequestUnits: mission.maxPerRequestUnits,
-    progress: Number((mission.spentUnits * 10000n) / mission.totalBudgetUnits) / 100, // percentage * 100
+    progress: mission.totalBudgetUnits > 0
+      ? (mission.spentUnits * 10000) / mission.totalBudgetUnits / 100
+      : 0,
   };
 }
 
@@ -288,49 +290,4 @@ export async function expireMissions(): Promise<number> {
   return result.changes;
 }
 
-// ============================================================================
-// Budget Validation Helpers
-// ============================================================================
 
-export function validateBudgetInputs(data: {
-  totalBudgetUsdc: string;
-  maxPerRequestUsdc: string;
-}): { valid: boolean; errors: string[] } {
-  const errors: string[] = [];
-  
-  let totalUnits: bigint;
-  let maxUnits: bigint;
-  
-  try {
-    totalUnits = parseUSDC(data.totalBudgetUsdc);
-  } catch {
-    errors.push('Invalid total budget format');
-    return { valid: false, errors };
-  }
-  
-  try {
-    maxUnits = parseUSDC(data.maxPerRequestUsdc);
-  } catch {
-    errors.push('Invalid per-request cap format');
-    return { valid: false, errors };
-  }
-  
-  if (totalUnits <= 0n) errors.push('Total budget must be positive');
-  if (maxUnits <= 0n) errors.push('Per-request cap must be positive');
-  if (maxUnits > totalUnits) errors.push('Per-request cap cannot exceed total budget');
-  if (totalUnits > parseUSDC('1.00')) errors.push('Total budget cannot exceed 1.00 USDC for MVP');
-  
-  return { valid: errors.length === 0, errors };
-}
-
-export function validateMissionExpiry(minutes: number): { valid: boolean; error?: string } {
-  if (minutes < 5) return { valid: false, error: 'Minimum expiry is 5 minutes' };
-  if (minutes > 120) return { valid: false, error: 'Maximum expiry is 120 minutes' };
-  return { valid: true };
-}
-
-export function validateMaxArticles(count: number): { valid: boolean; error?: string } {
-  if (count < 1) return { valid: false, error: 'At least 1 article required' };
-  if (count > 2) return { valid: false, error: 'Maximum 2 articles for MVP' };
-  return { valid: true };
-}

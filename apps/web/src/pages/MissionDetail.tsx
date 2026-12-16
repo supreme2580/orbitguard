@@ -1,9 +1,8 @@
 import { useEffect, useState } from 'react';
-import { useParams, useNavigate, Link } from 'react-router-dom';
+import { useParams, Link } from 'react-router-dom';
 import { ArrowLeft, Play, Pause, Square, CheckCircle, AlertCircle, Loader2, XCircle, Clock, DollarSign, TrendingUp, FileText, ExternalLink, Download, ChevronDown, ChevronUp } from 'lucide-react';
-import { missionsApi, activityApi } from '../lib/api';
+import { missionsApi } from '../lib/api';
 import { formatUSDC, formatRelativeTime, MissionStatus, PaymentStatus } from '@orbitguard/shared';
-import { executeMission, resumeMissionAfterApproval } from '../services/agent';
 
 const statusConfig: Record<MissionStatus, { label: string; color: string; icon: React.ReactNode }> = {
   DRAFT: { label: 'Draft', color: 'badge-neutral', icon: <Clock className="w-3 h-3" /> },
@@ -29,7 +28,6 @@ const paymentStatusConfig: Record<PaymentStatus, { label: string; color: string 
 
 export function MissionDetail() {
   const { id } = useParams<{ id: string }>();
-  const navigate = useNavigate();
   const [mission, setMission] = useState<any>(null);
   const [report, setReport] = useState<any>(null);
   const [loading, setLoading] = useState(true);
@@ -146,11 +144,11 @@ export function MissionDetail() {
   }
   
   const config = statusConfig[mission.status as MissionStatus] || statusConfig.DRAFT;
-  const spent = BigInt(mission.spentUnits || 0);
-  const total = BigInt(mission.totalBudgetUnits || 0);
-  const reserved = BigInt(mission.reservedUnits || 0);
+  const spent = Number(mission.spentUnits || 0);
+  const total = Number(mission.totalBudgetUnits || 0);
+  const reserved = Number(mission.reservedUnits || 0);
   const available = total - spent - reserved;
-  const progress = total > 0 ? Number((spent * 10000n) / total) / 100 : 0;
+  const progress = total > 0 ? (spent * 10000) / total / 100 : 0;
   
   return (
     <div className="space-y-6">
@@ -303,7 +301,7 @@ export function MissionDetail() {
               </thead>
               <tbody>
                 {mission.paymentAttempts.map((p: any) => {
-                  const pConfig = paymentStatusConfig[p.status] || paymentStatusConfig.QUOTED;
+                  const pConfig = paymentStatusConfig[p.status as PaymentStatus] || paymentStatusConfig.QUOTED;
                   return (
                     <tr key={p.id}>
                       <td className="font-medium text-text">{p.serviceKey === 'news' ? 'News API' : 'Scrape'}</td>

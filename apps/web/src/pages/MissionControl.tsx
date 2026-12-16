@@ -1,9 +1,8 @@
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { Plus, Loader2, AlertCircle, CheckCircle, Clock, DollarSign, TrendingUp } from 'lucide-react';
+import { Plus, Loader2, AlertCircle, CheckCircle, Clock, DollarSign, TrendingUp, FileText } from 'lucide-react';
 import { missionsApi } from '../lib/api';
-import { formatUSDC, formatRelativeTime, shortAddress } from '@orbitguard/shared';
-import { MissionStatus } from '@orbitguard/shared';
+import { formatUSDC, formatRelativeTime, MissionStatus } from '@orbitguard/shared';
 
 const statusConfig: Record<MissionStatus, { label: string; color: string; icon: React.ReactNode }> = {
   DRAFT: { label: 'Draft', color: 'badge-neutral', icon: <Clock className="w-3 h-3" /> },
@@ -159,9 +158,10 @@ export function MissionControl() {
               <tbody>
                 {missions.map((mission) => {
                   const config = statusConfig[mission.status as MissionStatus] || statusConfig.DRAFT;
-                  const spent = BigInt(mission.spentUnits || 0);
-                  const total = BigInt(mission.totalBudgetUnits || 0);
-                  const progress = total > 0 ? Number((spent * 10000n) / total) / 100 : 0;
+                  const spent = Number(mission.spentUnits || 0);
+                  const total = Number(mission.totalBudgetUnits || 0);
+                  const reserved = Number(mission.reservedUnits || 0);
+                  const progress = total > 0 ? (spent * 10000) / total / 100 : 0;
                   
                   return (
                     <tr key={mission.id}>
@@ -183,7 +183,7 @@ export function MissionControl() {
                             {formatUSDC(spent)} / {formatUSDC(total)}
                           </p>
                           <p className="tabular-nums text-xs text-text-secondary">
-                            {formatUSDC(total - spent - BigInt(mission.reservedUnits || 0))} available
+                            {formatUSDC(total - spent - reserved)} available
                           </p>
                         </div>
                       </td>

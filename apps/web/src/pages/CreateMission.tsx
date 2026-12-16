@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import { ArrowLeft, Loader2, AlertCircle, CheckCircle, Info } from 'lucide-react';
 import { missionsApi } from '../lib/api';
 import { formatUSDC, parseUSDC, NEWS_CATEGORIES, ServiceKey, NewsCategory } from '@orbitguard/shared';
@@ -22,7 +22,7 @@ export function CreateMission() {
   const navigate = useNavigate();
   const { usdcBalanceUnits } = useWalletStore();
   const [formData, setFormData] = useState(DEFAULT_VALUES);
-  const [errors, setErrors] = useState<Partial<typeof formData>>({});
+  const [errors, setErrors] = useState<Partial<Record<keyof typeof DEFAULT_VALUES, string>>>({});
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
   
@@ -35,7 +35,7 @@ export function CreateMission() {
   }
   
   function validate(): boolean {
-    const newErrors: Partial<typeof formData> = {};
+    const newErrors: Partial<Record<keyof typeof DEFAULT_VALUES, string>> = {};
     let valid = true;
     
     if (!formData.name.trim()) {
@@ -48,8 +48,8 @@ export function CreateMission() {
       valid = false;
     }
     
-    let totalUnits: bigint;
-    let maxUnits: bigint;
+    let totalUnits = 0;
+    let maxUnits = 0;
     try {
       totalUnits = parseUSDC(formData.totalBudgetUsdc);
       maxUnits = parseUSDC(formData.maxPerRequestUsdc);
@@ -58,12 +58,12 @@ export function CreateMission() {
       valid = false;
     }
     
-    if (totalUnits <= 0n) {
+    if (totalUnits <= 0) {
       newErrors.totalBudgetUsdc = 'Total budget must be positive';
       valid = false;
     }
     
-    if (maxUnits <= 0n) {
+    if (maxUnits <= 0) {
       newErrors.maxPerRequestUsdc = 'Per-request cap must be positive';
       valid = false;
     }

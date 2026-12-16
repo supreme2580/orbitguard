@@ -44,7 +44,7 @@ export interface TestnetAccount {
   publicKey: string;
   secretKey: string;
   usdcBalance: string; // formatted USDC
-  usdcBalanceUnits: bigint; // raw base units
+  usdcBalanceUnits: number; // raw base units
   hasTrustline: boolean;
   xlmBalance: string;
 }
@@ -118,7 +118,7 @@ export async function hasUSDCTrustline(publicKey: string): Promise<boolean> {
 /**
  * Get USDC balance for account
  */
-export async function getUSDCBalance(publicKey: string): Promise<{ formatted: string; units: bigint }> {
+export async function getUSDCBalance(publicKey: string): Promise<{ formatted: string; units: number }> {
   try {
     const account = await horizon.loadAccount(publicKey);
     const usdcBalance = account.balances.find(
@@ -128,13 +128,13 @@ export async function getUSDCBalance(publicKey: string): Promise<{ formatted: st
     );
     
     if (!usdcBalance) {
-      return { formatted: '0.00', units: 0n };
+      return { formatted: '0.00', units: 0 };
     }
     
-    const units = BigInt(Math.floor(parseFloat(usdcBalance.balance) * 10_000_000));
+    const units = Math.floor(parseFloat(usdcBalance.balance) * 10_000_000);
     return { formatted: formatUSDC(units), units };
   } catch {
-    return { formatted: '0.00', units: 0n };
+    return { formatted: '0.00', units: 0 };
   }
 }
 
@@ -234,14 +234,14 @@ export function isValidStellarAddress(address: string): boolean {
 /**
  * Convert human-readable USDC to base units (7 decimals)
  */
-export function usdcToUnits(usdc: string): bigint {
+export function usdcToUnits(usdc: string): number {
   return parseUSDC(usdc);
 }
 
 /**
  * Convert base units to human-readable USDC
  */
-export function unitsToUSDC(units: bigint): string {
+export function unitsToUSDC(units: number): string {
   return formatUSDC(units);
 }
 
@@ -253,7 +253,7 @@ export interface TestnetSetupStatus {
   configured: boolean;
   publicKey?: string;
   usdcBalance: string;
-  usdcBalanceUnits: bigint;
+  usdcBalanceUnits: number;
   hasTrustline: boolean;
   xlmBalance: string;
   needsFunding: boolean;
@@ -272,7 +272,7 @@ export async function checkTestnetSetup(secretKey?: string): Promise<TestnetSetu
     return {
       configured: false,
       usdcBalance: '0.00',
-      usdcBalanceUnits: 0n,
+      usdcBalanceUnits: 0,
       hasTrustline: false,
       xlmBalance: '0.0000000',
       needsFunding: true,
@@ -294,7 +294,7 @@ export async function checkTestnetSetup(secretKey?: string): Promise<TestnetSetu
       xlmBalance: status.xlmBalance,
       needsFunding: parseFloat(status.xlmBalance) < 1,
       needsTrustline: !status.hasTrustline,
-      needsUSDC: status.usdcBalanceUnits === 0n,
+      needsUSDC: status.usdcBalanceUnits === 0,
       errors,
     };
   } catch (error) {
@@ -302,7 +302,7 @@ export async function checkTestnetSetup(secretKey?: string): Promise<TestnetSetu
     return {
       configured: false,
       usdcBalance: '0.00',
-      usdcBalanceUnits: 0n,
+      usdcBalanceUnits: 0,
       hasTrustline: false,
       xlmBalance: '0.0000000',
       needsFunding: true,

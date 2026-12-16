@@ -1,14 +1,14 @@
 import { useEffect, useState } from 'react';
-import { AlertCircle, CheckCircle, Loader2, Shield, Key, Database, Globe, ExternalLink, Copy } from 'lucide-react';
+import { AlertCircle, CheckCircle, Loader2, Shield, Key, ExternalLink, Copy } from 'lucide-react';
 import { useWalletStore } from '../hooks/useWalletStore';
 import { networkApi } from '../lib/api';
-import { shortAddress } from '@orbitguard/shared';
 
 export function SettingsPage() {
-  const { wallet, fetchWallet } = useWalletStore();
+  const { connected, publicAddress, usdcBalance, hasTrustline, xlmBalance, fetchWallet } = useWalletStore();
+  const wallet = { connected, publicAddress, usdcBalance, hasTrustline, xlmBalance };
   const [network, setNetwork] = useState<any>(null);
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  const [, setError] = useState<string | null>(null);
   const [copied, setCopied] = useState<string | null>(null);
   
   useEffect(() => {
@@ -32,6 +32,19 @@ export function SettingsPage() {
     navigator.clipboard.writeText(text);
     setCopied(key);
     setTimeout(() => setCopied(null), 2000);
+  }
+  
+  if (loading && !network) {
+    return (
+      <div className="max-w-3xl mx-auto space-y-6">
+        <div className="page-header">
+          <span className="page-eyebrow">WORKSPACE / SETTINGS</span>
+          <h1 className="page-title">Settings</h1>
+          <p className="page-subtitle">Testnet configuration and setup status.</p>
+        </div>
+        <div className="skeleton h-80" />
+      </div>
+    );
   }
   
   return (
@@ -209,7 +222,7 @@ export function SettingsPage() {
           
           <div className="p-3 bg-surface-raised rounded-control">
             <p className="font-medium text-text mb-2">5. Verify</p>
-            <p className="text-text-secondary">Run <code className="bg-surface px-1 rounded">pnpm check-testnet</code> to verify all components are ready.</p>
+            <p className="text-text-secondary">Run <code className="bg-surface px-1 rounded">pnpm setup:testnet</code> to verify all components are ready.</p>
           </div>
         </div>
       </div>

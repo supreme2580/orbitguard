@@ -27,14 +27,17 @@ async function request<T>(
     ...options,
   });
   
-  const data: ApiResponse<T> = await response.json();
+  const data: any = await response.json();
+  
+  // Handle both wrapped {data: ...} and direct response formats
+  const payload = data.data !== undefined ? data.data : data;
   
   if (!response.ok || data.error) {
     const error = data.error || { code: 'UNKNOWN', message: 'Request failed', recoverable: false };
     throw new ApiError(error.code, error.message, error.recoverable, error.details);
   }
   
-  return data.data as T;
+  return payload as T;
 }
 
 export class ApiError extends Error {

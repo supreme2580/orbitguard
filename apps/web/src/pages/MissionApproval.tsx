@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useParams, useNavigate, Link } from 'react-router-dom';
-import { ArrowLeft, CheckCircle, AlertCircle, Loader2, Shield, Clock, DollarSign, FileText, Globe, Layers, UserCheck } from 'lucide-react';
+import { ArrowLeft, CheckCircle, AlertCircle, Loader2, Shield, Clock, FileText, Layers, UserCheck } from 'lucide-react';
 import { missionsApi } from '../lib/api';
 import { formatUSDC, MissionStatus } from '@orbitguard/shared';
 
@@ -80,9 +80,9 @@ export function MissionApproval() {
   }
   
   const config = statusConfig[mission.status as MissionStatus] || statusConfig.DRAFT;
-  const spent = BigInt(mission.spentUnits || 0);
-  const total = BigInt(mission.totalBudgetUnits || 0);
-  const reserved = BigInt(mission.reservedUnits || 0);
+  const spent = Number(mission.spentUnits || 0);
+  const total = Number(mission.totalBudgetUnits || 0);
+  const reserved = Number(mission.reservedUnits || 0);
   const available = total - spent - reserved;
   
   return (

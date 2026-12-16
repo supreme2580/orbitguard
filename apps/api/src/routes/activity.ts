@@ -8,7 +8,7 @@ import { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { db } from '../db';
 import * as schema from '../db/schema';
-import { eq, desc, and, or, sql, like, ilike } from 'drizzle-orm';
+import { eq, desc, and, or, sql, like, ilike, count } from 'drizzle-orm';
 import { formatUSDC } from '@orbitguard/shared';
 import { lookupTransaction } from '../services/stellar';
 
@@ -61,7 +61,7 @@ export async function activityRoutes(app: FastifyInstance) {
     
     const where = conditions.length > 0 ? and(...conditions) : undefined;
     
-    const [events, total] = await Promise.all([
+    const [events, totalResult] = await Promise.all([
       db.query.runEvents.findMany({
         where,
         orderBy: [desc(schema.runEvents.createdAt)],
@@ -72,8 +72,10 @@ export async function activityRoutes(app: FastifyInstance) {
           paymentAttempt: true,
         },
       }),
-      db.$count(schema.runEvents, where),
+      db.select({ count: count() }).from(schema.runEvents).where(where),
     ]);
+    
+    const total = totalResult[0]?.count || 0;
     
     return {
       items: events.map(e => ({

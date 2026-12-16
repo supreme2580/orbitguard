@@ -12,7 +12,19 @@ export async function healthRoutes(app: FastifyInstance) {
   // Health check
   app.get('/api/health', async () => {
     const dbHealthy = checkConnection();
-    const xlm402Health = await xlm402Provider.checkHealth();
+    let xlm402Health = { healthy: false, error: 'timeout' };
+    
+    // Add timeout to xlm402 health check
+    try {
+      xlm402Health = await Promise.race([
+        xlm402Provider.checkHealth(),
+        new Promise<{ healthy: boolean; error: string }>((_, reject) => 
+          setTimeout(() => reject(new Error('timeout')), 3000)
+        )
+      ]);
+    } catch (e) {
+      xlm402Health = { healthy: false, error: 'timeout' };
+    }
     
     return {
       status: dbHealthy && xlm402Health.healthy ? 'healthy' : 'degraded',

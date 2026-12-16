@@ -39,10 +39,10 @@ export async function retryWithBackoff<T>(
 /**
  * Format USDC units to display string
  */
-export function formatUSDC(units: bigint): string {
-  const whole = units / USDC_BASE_UNITS_PER_USDC;
+export function formatUSDC(units: number): string {
+  const whole = Math.floor(units / USDC_BASE_UNITS_PER_USDC);
   const fractional = units % USDC_BASE_UNITS_PER_USDC;
-  if (fractional === 0n) return `${whole}.00`;
+  if (fractional === 0) return `${whole}.00`;
   const fracStr = fractional.toString().padStart(7, '0').replace(/0+$/, '');
   return `${whole}.${fracStr}`;
 }
@@ -50,10 +50,10 @@ export function formatUSDC(units: bigint): string {
 /**
  * Parse USDC string to units
  */
-export function parseUSDC(input: string): bigint {
+export function parseUSDC(input: string): number {
   const [whole, decimal = ''] = input.split('.');
   const paddedDecimal = decimal.padEnd(7, '0').slice(0, 7);
-  return BigInt(whole) * USDC_BASE_UNITS_PER_USDC + BigInt(paddedDecimal);
+  return Number(whole) * USDC_BASE_UNITS_PER_USDC + Number(paddedDecimal);
 }
 
 /**

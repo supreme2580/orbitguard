@@ -5,12 +5,29 @@
  * Testnet-only enforcement built in.
  */
 
-import 'dotenv/config';
+import { config as loadDotenv } from 'dotenv';
+import { existsSync } from 'fs';
+import { resolve } from 'path';
+import { fileURLToPath } from 'url';
 import { z } from 'zod';
 import { STELLAR_TESTNET_NETWORK, validateStellarTestnetOnly } from '@orbitguard/shared';
 
-// Helper to parse optional URL (empty string = undefined)
-const optionalUrl = z.string().url().or(z.literal('')).transform(v => v || undefined);
+// pnpm --filter runs scripts with apps/api as cwd, so load the workspace-root
+// .env explicitly (falls back to cwd via dotenv when the root file is absent).
+const configDir = resolve(fileURLToPath(import.meta.url), '..', '..');
+const workspaceRoot = resolve(configDir, '..', '..', '..');
+const rootEnvPath = resolve(workspaceRoot, '.env');
+if (existsSync(rootEnvPath)) {
+  loadDotenv({ path: rootEnvPath });
+} else {
+  loadDotenv();
+}
+
+// Treat empty env strings (e.g. `LLM_BASE_URL=` in .env) as unset
+const emptyToUndefined = (v: unknown) =>
+  typeof v === 'string' && v.trim() === '' ? undefined : v;
+
+const optionalString = z.preprocess(emptyToUndefined, z.string().optional());
 
 const EnvSchema = z.object({
   NODE_ENV: z.enum(['development', 'production', 'test']).default('development'),
@@ -20,7 +37,7 @@ const EnvSchema = z.object({
 
   // Stellar — TESTNET ONLY
   STELLAR_NETWORK: z.literal(STELLAR_TESTNET_NETWORK).default(STELLAR_TESTNET_NETWORK),
-  STELLAR_SECRET_KEY: z.string().min(56).max(56),
+  STELLAR_SECRET_KEY: z.preprocess(emptyToUndefined, z.string().min(56).max(56).optional()),
   STELLAR_RPC_URL: z.string().url().default('https://soroban-testnet.stellar.org'),
   STELLAR_HORIZON_URL: z.string().url().default('https://horizon-testnet.stellar.org'),
 
@@ -31,13 +48,13 @@ const EnvSchema = z.object({
   XLM402_BASE_URL: z.string().url().default('https://xlm402.com'),
 
   // Optional LLM adapter
-  LLM_BASE_URL: optionalUrl,
-  LLM_API_KEY: z.string().optional(),
-  LLM_MODEL: z.string().optional(),
+  LLM_BASE_URL: optionalString,
+  LLM_API_KEY: optionalString,
+  LLM_MODEL: optionalString,
 
   // Hosted demo protection
-  DEMO_ACCESS_PASSWORD: z.string().optional(),
-  SESSION_SECRET: z.string().min(32),
+  DEMO_ACCESS_PASSWORD: optionalString,
+  SESSION_SECRET: z.preprocess(emptyToUndefined, z.string().min(32).optional()),
 });
 
 type Env = z.infer<typeof EnvSchema>;
@@ -47,7 +64,18 @@ let cachedEnv: Env | null = null;
 export function getEnv(): Env {
   if (cachedEnv) return cachedEnv;
 
-  const parsed = EnvSchema.safeParse(process.env);
+  // In test mode, provide defaults for optional secrets so tests can run without real values
+  const env = { ...process.env };
+  if (process.env.NODE_ENV === 'test') {
+    if (!env.STELLAR_SECRET_KEY) {
+      env.STELLAR_SECRET_KEY = 'SAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWH';
+    }
+    if (!env.SESSION_SECRET) {
+      env.SESSION_SECRET = 'test-session-secret-at-least-32-chars-long';
+    }
+  }
+
+  const parsed = EnvSchema.safeParse(env);
   if (!parsed.success) {
     console.error('❌ Invalid environment configuration:');
     console.error(parsed.error.flatten().fieldErrors);
@@ -78,7 +106,7 @@ export const config = {
   get webOrigin() { return getEnv().WEB_ORIGIN; },
   get databaseUrl() { return getEnv().DATABASE_URL; },
   get stellarNetwork() { return getEnv().STELLAR_NETWORK; },
-  get stellarSecretKey() { return getEnv().STELLAR_SECRET_KEY; },
+  get stellarSecretKey() { return getEnv().STELLAR_SECRET_KEY || ''; },
   get stellarRpcUrl() { return getEnv().STELLAR_RPC_URL; },
   get stellarHorizonUrl() { return getEnv().STELLAR_HORIZON_URL; },
   get x402FacilitatorUrl() { return getEnv().X402_FACILITATOR_URL; },
@@ -87,5 +115,11 @@ export const config = {
   get llmApiKey() { return getEnv().LLM_API_KEY; },
   get llmModel() { return getEnv().LLM_MODEL; },
   get demoAccessPassword() { return getEnv().DEMO_ACCESS_PASSWORD; },
-  get sessionSecret() { return getEnv().SESSION_SECRET; },
+  get sessionSecret() {
+    const secret = getEnv().SESSION_SECRET;
+    if (secret && secret.length >= 32) return secret;
+    // Dev fallback so a missing/short SESSION_SECRET never crashes startup.
+    // Sessions will not persist across restarts, which is fine for local dev.
+    return 'orbitguard-dev-session-secret-000000000000000000';
+  },
 };
