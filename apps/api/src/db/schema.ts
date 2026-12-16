@@ -1,0 +1,262 @@
+/**
+ * OrbitGuard Database Schema
+ * 
+ * SQLite with Drizzle ORM. All tables defined here.
+ * Uses integer base units for USDC amounts (7 decimals).
+ */
+
+import {
+  integer,
+  sqliteTable,
+  text,
+  uniqueIndex,
+  index,
+} from 'drizzle-orm/sqlite-core';
+import { relations } from 'drizzle-orm';
+import { USDC_BASE_UNITS_PER_USDC } from '@orbitguard/shared';
+
+// ============================================================================
+// Missions
+// ============================================================================
+
+export const missions = sqliteTable('missions', {
+  id: text('id').primaryKey(),
+  name: text('name').notNull(),
+  goal: text('goal').notNull(),
+  category: text('category').notNull(),
+  status: text('status').notNull(),
+  totalBudgetUnits: integer('total_budget_units', { mode: 'bigint' }).notNull(),
+  maxPerRequestUnits: integer('max_per_request_units', { mode: 'bigint' }).notNull(),
+  spentUnits: integer('spent_units', { mode: 'bigint' }).notNull().default(0),
+  reservedUnits: integer('reserved_units', { mode: 'bigint' }).notNull().default(0),
+  maxArticles: integer('max_articles').notNull(),
+  expiresAt: text('expires_at').notNull(),
+  createdAt: text('created_at').notNull(),
+  approvedAt: text('approved_at'),
+  startedAt: text('started_at'),
+  completedAt: text('completed_at'),
+  policyVersion: integer('policy_version').notNull().default(1),
+  reportId: text('report_id'),
+}, (table) => ({
+  statusIdx: index('missions_status_idx').on(table.status),
+  createdAtIdx: index('missions_created_at_idx').on(table.createdAt),
+}));
+
+export const missionsRelations = relations(missions, ({ many, one }) => ({
+  services: many(missionServices),
+  approvedRecipients: many(approvedRecipients),
+  approvedDomains: many(approvedDomains),
+  paymentAttempts: many(paymentAttempts),
+  agentRuns: many(agentRuns),
+  events: many(runEvents),
+  report: one(reports, { fields: [missions.reportId], references: [reports.id] }),
+}));
+
+// ============================================================================
+// Mission Services
+// ============================================================================
+
+export const missionServices = sqliteTable('mission_services', {
+  id: text('id').primaryKey(),
+  missionId: text('mission_id').notNull().references(() => missions.id, { onDelete: 'cascade' }),
+  serviceKey: text('service_key').notNull(),
+  httpMethod: text('http_method').notNull(),
+  routeTemplate: text('route_template').notNull(),
+  enabled: integer('enabled', { mode: 'boolean' }).notNull().default(true),
+  maxCalls: integer('max_calls').notNull(),
+}, (table) => ({
+  missionIdx: index('mission_services_mission_idx').on(table.missionId),
+}));
+
+export const missionServicesRelations = relations(missionServices, ({ one }) => ({
+  mission: one(missions, { fields: [missionServices.missionId], references: [missions.id] }),
+}));
+
+// ============================================================================
+// Approved Recipients
+// ============================================================================
+
+export const approvedRecipients = sqliteTable('approved_recipients', {
+  id: text('id').primaryKey(),
+  missionId: text('mission_id').notNull().references(() => missions.id, { onDelete: 'cascade' }),
+  providerOrigin: text('provider_origin').notNull(),
+  network: text('network').notNull(),
+  publicAddress: text('public_address').notNull(),
+  approvedByOwnerAt: text('approved_by_owner_at').notNull(),
+  active: integer('active', { mode: 'boolean' }).notNull().default(true),
+}, (table) => ({
+  missionIdx: index('approved_recipients_mission_idx').on(table.missionId),
+  uniqueRecipient: uniqueIndex('approved_recipients_unique').on(
+    table.missionId,
+    table.providerOrigin,
+    table.network,
+    table.publicAddress
+  ),
+}));
+
+export const approvedRecipientsRelations = relations(approvedRecipients, ({ one }) => ({
+  mission: one(missions, { fields: [approvedRecipients.missionId], references: [missions.id] }),
+}));
+
+// ============================================================================
+// Approved Domains
+// ============================================================================
+
+export const approvedDomains = sqliteTable('approved_domains', {
+  id: text('id').primaryKey(),
+  missionId: text('mission_id').notNull().references(() => missions.id, { onDelete: 'cascade' }),
+  hostname: text('hostname').notNull(),
+  approvalType: text('approval_type').notNull(), // 'exact_url' | 'domain'
+  approvedAt: text('approved_at').notNull(),
+  active: integer('active', { mode: 'boolean' }).notNull().default(true),
+}, (table) => ({
+  missionIdx: index('approved_domains_mission_idx').on(table.missionId),
+}));
+
+export const approvedDomainsRelations = relations(approvedDomains, ({ one }) => ({
+  mission: one(missions, { fields: [approvedDomains.missionId], references: [missions.id] }),
+}));
+
+// ============================================================================
+// Payment Attempts
+// ============================================================================
+
+export const paymentAttempts = sqliteTable('payment_attempts', {
+  id: text('id').primaryKey(),
+  missionId: text('mission_id').notNull().references(() => missions.id, { onDelete: 'cascade' }),
+  requestId: text('request_id').notNull(),
+  providerOrigin: text('provider_origin').notNull(),
+  serviceKey: text('service_key').notNull(),
+  httpMethod: text('http_method').notNull(),
+  route: text('route').notNull(),
+  resourceUrl: text('resource_url'),
+  amountUnits: integer('amount_units', { mode: 'bigint' }).notNull(),
+  assetContract: text('asset_contract').notNull(),
+  network: text('network').notNull(),
+  scheme: text('scheme').notNull(),
+  payToPublicAddress: text('pay_to_public_address').notNull(),
+  status: text('status').notNull(),
+  denialCode: text('denial_code'),
+  paymentResponseHeader: text('payment_response_header'),
+  transactionHash: text('transaction_hash'),
+  chainVerified: integer('chain_verified', { mode: 'boolean' }),
+  chainLedger: integer('chain_ledger'),
+  providerResponseDigest: text('provider_response_digest'),
+  createdAt: text('created_at').notNull(),
+  updatedAt: text('updated_at').notNull(),
+}, (table) => ({
+  missionIdx: index('payment_attempts_mission_idx').on(table.missionId),
+  requestIdIdx: uniqueIndex('payment_attempts_request_id_idx').on(table.requestId),
+  statusIdx: index('payment_attempts_status_idx').on(table.status),
+}));
+
+export const paymentAttemptsRelations = relations(paymentAttempts, ({ one }) => ({
+  mission: one(missions, { fields: [paymentAttempts.missionId], references: [missions.id] }),
+}));
+
+// ============================================================================
+// Agent Runs
+// ============================================================================
+
+export const agentRuns = sqliteTable('agent_runs', {
+  id: text('id').primaryKey(),
+  missionId: text('mission_id').notNull().references(() => missions.id, { onDelete: 'cascade' }),
+  status: text('status').notNull(),
+  startedAt: text('started_at').notNull(),
+  endedAt: text('ended_at'),
+  agentMode: text('agent_mode').notNull(),
+  errorCode: text('error_code'),
+}, (table) => ({
+  missionIdx: index('agent_runs_mission_idx').on(table.missionId),
+}));
+
+export const agentRunsRelations = relations(agentRuns, ({ one, many }) => ({
+  mission: one(missions, { fields: [agentRuns.missionId], references: [missions.id] }),
+  events: many(runEvents),
+}));
+
+// ============================================================================
+// Run Events (Audit Trail)
+// ============================================================================
+
+export const runEvents = sqliteTable('run_events', {
+  id: text('id').primaryKey(),
+  missionId: text('mission_id').notNull().references(() => missions.id, { onDelete: 'cascade' }),
+  runId: text('run_id').references(() => agentRuns.id, { onDelete: 'set null' }),
+  paymentAttemptId: text('payment_attempt_id').references(() => paymentAttempts.id, { onDelete: 'set null' }),
+  eventType: text('event_type').notNull(),
+  status: text('status').notNull(),
+  message: text('message').notNull(),
+  metadata: text('metadata'), // JSON string
+  createdAt: text('created_at').notNull(),
+}, (table) => ({
+  missionIdx: index('run_events_mission_idx').on(table.missionId),
+  createdAtIdx: index('run_events_created_at_idx').on(table.createdAt),
+}));
+
+export const runEventsRelations = relations(runEvents, ({ one }) => ({
+  mission: one(missions, { fields: [runEvents.missionId], references: [missions.id] }),
+  run: one(agentRuns, { fields: [runEvents.runId], references: [agentRuns.id] }),
+  paymentAttempt: one(paymentAttempts, { fields: [runEvents.paymentAttemptId], references: [paymentAttempts.id] }),
+}));
+
+// ============================================================================
+// Reports
+// ============================================================================
+
+export const reports = sqliteTable('reports', {
+  id: text('id').primaryKey(),
+  missionId: text('mission_id').notNull().references(() => missions.id, { onDelete: 'cascade' }),
+  title: text('title').notNull(),
+  summary: text('summary').notNull(),
+  bodyMarkdown: text('body_markdown').notNull(),
+  sources: text('sources').notNull(), // JSON string
+  agentMode: text('agent_mode').notNull(),
+  createdAt: text('created_at').notNull(),
+}, (table) => ({
+  missionIdx: uniqueIndex('reports_mission_idx').on(table.missionId),
+}));
+
+export const reportsRelations = relations(reports, ({ one }) => ({
+  mission: one(missions, { fields: [reports.missionId], references: [missions.id] }),
+}));
+
+// ============================================================================
+// Type Exports
+// ============================================================================
+
+export type Mission = typeof missions.$inferSelect;
+export type NewMission = typeof missions.$inferInsert;
+
+export type MissionService = typeof missionServices.$inferSelect;
+export type NewMissionService = typeof missionServices.$inferInsert;
+
+export type ApprovedRecipient = typeof approvedRecipients.$inferSelect;
+export type NewApprovedRecipient = typeof approvedRecipients.$inferInsert;
+
+export type ApprovedDomain = typeof approvedDomains.$inferSelect;
+export type NewApprovedDomain = typeof approvedDomains.$inferInsert;
+
+export type PaymentAttempt = typeof paymentAttempts.$inferSelect;
+export type NewPaymentAttempt = typeof paymentAttempts.$inferInsert;
+
+export type AgentRun = typeof agentRuns.$inferSelect;
+export type NewAgentRun = typeof agentRuns.$inferInsert;
+
+export type RunEvent = typeof runEvents.$inferSelect;
+export type NewRunEvent = typeof runEvents.$inferInsert;
+
+export type Report = typeof reports.$inferSelect;
+export type NewReport = typeof reports.$inferInsert;
+
+// ============================================================================
+// Helper: USDC Display
+// ============================================================================
+
+export function formatUnits(units: bigint): string {
+  const whole = units / USDC_BASE_UNITS_PER_USDC;
+  const fractional = units % USDC_BASE_UNITS_PER_USDC;
+  if (fractional === 0n) return `${whole}.00`;
+  const fracStr = fractional.toString().padStart(7, '0').replace(/0+$/, '');
+  return `${whole}.${fracStr}`;
+}

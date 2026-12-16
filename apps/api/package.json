@@ -1,0 +1,50 @@
+{
+  "name": "@orbitguard/api",
+  "version": "0.1.0",
+  "private": true,
+  "main": "./dist/server.js",
+  "types": "./dist/server.d.ts",
+  "scripts": {
+    "dev": "tsx watch src/server.ts",
+    "build": "tsc",
+    "start": "node dist/server.js",
+    "lint": "eslint src --ext .ts",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:testnet": "vitest run --config vitest.testnet.config.ts",
+    "db:push": "tsx src/db/push.ts",
+    "db:studio": "tsx src/db/studio.ts",
+    "setup:testnet": "tsx scripts/setup-testnet.ts",
+    "check-testnet": "tsx scripts/check-testnet.ts"
+  },
+  "dependencies": {
+    "@orbitguard/shared": "workspace:*",
+    "@stellar/stellar-sdk": "^14.0.0",
+    "@x402/fetch": "^2.34.0",
+    "@x402/stellar": "^2.34.0",
+    "better-sqlite3": "^13.2.0",
+    "drizzle-orm": "^0.33.0",
+    "fastify": "^4.28.0",
+    "@fastify/cors": "^9.0.0",
+    "@fastify/cookie": "^9.3.0",
+    "@fastify/rate-limit": "^9.1.0",
+    "@fastify/session": "^10.8.0",
+    "zod": "^3.23.0",
+    "uuid": "^10.0.0",
+    "pino": "^9.0.0",
+    "pino-pretty": "^11.0.0",
+    "dotenv": "^16.4.0"
+  },
+  "devDependencies": {
+    "@types/better-sqlite3": "^7.6.0",
+    "@types/node": "^22.0.0",
+    "@types/uuid": "^10.0.0",
+    "typescript": "^5.5.0",
+    "vitest": "^2.0.0",
+    "tsx": "^4.16.0",
+    "eslint": "^9.0.0",
+    "@eslint/js": "^9.0.0",
+    "typescript-eslint": "^8.0.0",
+    "drizzle-kit": "^0.24.0"
+  }
+}

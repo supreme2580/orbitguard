@@ -1,0 +1,137 @@
+/**
+ * OrbitGuard API Client
+ */
+
+const API_BASE = '/api';
+
+export interface ApiResponse<T> {
+  data?: T;
+  error?: {
+    code: string;
+    message: string;
+    recoverable: boolean;
+    details?: Record<string, unknown>;
+  };
+}
+
+async function request<T>(
+  path: string,
+  options: RequestInit = {}
+): Promise<T> {
+  const response = await fetch(`${API_BASE}${path}`, {
+    headers: {
+      'Content-Type': 'application/json',
+      ...options.headers,
+    },
+    credentials: 'include',
+    ...options,
+  });
+  
+  const data: ApiResponse<T> = await response.json();
+  
+  if (!response.ok || data.error) {
+    const error = data.error || { code: 'UNKNOWN', message: 'Request failed', recoverable: false };
+    throw new ApiError(error.code, error.message, error.recoverable, error.details);
+  }
+  
+  return data.data as T;
+}
+
+export class ApiError extends Error {
+  constructor(
+    public code: string,
+    message: string,
+    public recoverable: boolean,
+    public details?: Record<string, unknown>
+  ) {
+    super(message);
+    this.name = 'ApiError';
+  }
+}
+
+// Missions
+export const missionsApi = {
+  list: (params?: { page?: number; pageSize?: number; status?: string }) => {
+    const search = new URLSearchParams();
+    if (params?.page) search.set('page', String(params.page));
+    if (params?.pageSize) search.set('pageSize', String(params.pageSize));
+    if (params?.status) search.set('status', params.status);
+    return request<any>(`/missions?${search.toString()}`);
+  },
+  
+  summary: () => request<any>('/missions/summary'),
+  
+  create: (data: any) => request<{ missionId: string; status: string }>('/missions', {
+    method: 'POST',
+    body: JSON.stringify(data),
+  }),
+  
+  get: (id: string) => request<any>(`/missions/${id}`),
+  
+  update: (id: string, data: any) => request<any>(`/missions/${id}`, {
+    method: 'PATCH',
+    body: JSON.stringify(data),
+  }),
+  
+  approve: (id: string) => request<any>(`/missions/${id}/approve`, { method: 'POST' }),
+  
+  run: (id: string) => request<any>(`/missions/${id}/run`, { method: 'POST' }),
+  
+  pause: (id: string) => request<any>(`/missions/${id}/pause`, { method: 'POST' }),
+  
+  resume: (id: string) => request<any>(`/missions/${id}/resume`, { method: 'POST' }),
+  
+  end: (id: string) => request<any>(`/missions/${id}/end`, { method: 'POST' }),
+  
+  approveSources: (id: string, approvals: any[]) => request<any>(`/missions/${id}/approve-sources`, {
+    method: 'POST',
+    body: JSON.stringify({ approvals }),
+  }),
+  
+  getReport: (id: string, format?: 'markdown' | 'json') => {
+    const url = format ? `/missions/${id}/report?format=${format}` : `/missions/${id}/report`;
+    return request<any>(url);
+  },
+};
+
+// Services
+export const servicesApi = {
+  list: () => request<any>('/services'),
+  categories: () => request<any>('/services/categories'),
+};
+
+// Activity
+export const activityApi = {
+  list: (params?: {
+    page?: number;
+    pageSize?: number;
+    missionId?: string;
+    status?: string;
+    service?: string;
+    search?: string;
+    fromDate?: string;
+    toDate?: string;
+  }) => {
+    const search = new URLSearchParams();
+    if (params?.page) search.set('page', String(params.page));
+    if (params?.pageSize) search.set('pageSize', String(params.pageSize));
+    if (params?.missionId) search.set('missionId', params.missionId);
+    if (params?.status) search.set('status', params.status);
+    if (params?.service) search.set('service', params.service);
+    if (params?.search) search.set('search', params.search);
+    if (params?.fromDate) search.set('fromDate', params.fromDate);
+    if (params?.toDate) search.set('toDate', params.toDate);
+    return request<any>(`/activity?${search.toString()}`);
+  },
+  
+  getPayment: (id: string) => request<any>(`/payments/${id}`),
+  
+  reconcilePayment: (id: string) => request<any>(`/payments/${id}/reconcile`, { method: 'POST' }),
+};
+
+// Network
+export const networkApi = {
+  get: () => request<any>('/network'),
+  wallet: () => request<any>('/wallet'),
+  health: () => request<any>('/health'),
+};

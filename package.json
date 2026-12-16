@@ -1,0 +1,29 @@
+{
+  "name": "orbitguard",
+  "version": "0.1.0",
+  "private": true,
+  "description": "OrbitGuard - AI procurement control plane for paid APIs and autonomous research tasks",
+  "scripts": {
+    "dev": "pnpm --filter @orbitguard/api dev & pnpm --filter @orbitguard/web dev",
+    "build": "pnpm --filter @orbitguard/api build && pnpm --filter @orbitguard/web build",
+    "lint": "pnpm --filter @orbitguard/api lint && pnpm --filter @orbitguard/web lint && pnpm --filter @orbitguard/shared lint",
+    "typecheck": "pnpm --filter @orbitguard/api typecheck && pnpm --filter @orbitguard/web typecheck && pnpm --filter @orbitguard/shared typecheck",
+    "test": "pnpm --filter @orbitguard/api test && pnpm --filter @orbitguard/web test && pnpm --filter @orbitguard/shared test",
+    "test:e2e": "pnpm --filter @orbitguard/web test:e2e",
+    "test:testnet": "pnpm --filter @orbitguard/api test:testnet",
+    "check": "pnpm lint && pnpm typecheck && pnpm test && pnpm build",
+    "setup:testnet": "pnpm --filter @orbitguard/api setup:testnet",
+    "db:push": "pnpm --filter @orbitguard/api db:push",
+    "db:studio": "pnpm --filter @orbitguard/api db:studio"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "typescript": "^5.5.0",
+    "vitest": "^2.0.0"
+  },
+  "engines": {
+    "node": ">=22.0.0",
+    "pnpm": ">=10.0.0"
+  },
+  "packageManager": "pnpm@10.0.0"
+}

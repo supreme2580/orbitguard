@@ -1,0 +1,184 @@
+/**
+ * OrbitGuard API Server
+ * 
+ * Fastify server with all routes, middleware, and security.
+ */
+
+import Fastify from 'fastify';
+import cors from '@fastify/cors';
+import cookie from '@fastify/cookie';
+import session from '@fastify/session';
+import rateLimit from '@fastify/rate-limit';
+import { config } from './config';
+import { securityHeaders } from './security';
+import { healthRoutes } from './routes/health';
+import { servicesRoutes } from './routes/services';
+import { missionsRoutes } from './routes/missions';
+import { activityRoutes } from './routes/activity';
+import { checkConnection } from './db';
+
+const app = Fastify({
+  logger: config.isDevelopment ? {
+    transport: {
+      target: 'pino-pretty',
+      options: { colorize: true, translateTime: 'HH:MM:ss Z' },
+    },
+  } : true,
+});
+
+// Security headers
+app.addHook('onSend', async (_request, reply) => {
+  for (const [key, value] of Object.entries(securityHeaders)) {
+    reply.header(key, value);
+  }
+});
+
+// Register plugins and routes
+async function registerPlugins() {
+  // CORS
+  await app.register(cors, {
+    origin: config.webOrigin,
+    credentials: true,
+    methods: ['GET', 'POST', 'PATCH', 'DELETE', 'OPTIONS'],
+  });
+
+  // Cookies
+  await app.register(cookie, {
+    secret: config.sessionSecret,
+    hook: 'onRequest',
+    parseOptions: {
+      httpOnly: true,
+      secure: config.isProduction,
+      sameSite: 'lax',
+    },
+  });
+
+  // Session (for hosted demo)
+  await app.register(session, {
+    secret: config.sessionSecret,
+    cookie: {
+      secure: config.isProduction,
+      httpOnly: true,
+      sameSite: 'lax',
+      maxAge: 24 * 60 * 60 * 1000, // 24 hours
+    },
+    saveUninitialized: false,
+  });
+
+  // Rate limiting
+  await app.register(rateLimit, {
+    max: 100,
+    timeWindow: '1 minute',
+    keyGenerator: (req) => req.ip,
+  });
+
+  // Request validation hook
+  app.addHook('preHandler', async (request, reply) => {
+    // Reject mainnet
+    if (request.headers['x-stellar-network'] === 'stellar:pubnet') {
+      return reply.code(400).send({
+        error: { code: 'MAINNET_REJECTED', message: 'Mainnet not allowed', recoverable: false },
+      });
+    }
+    
+    // Validate content type for mutating requests
+    if (['POST', 'PATCH', 'PUT'].includes(request.method)) {
+      const contentType = request.headers['content-type'];
+      if (!contentType?.includes('application/json')) {
+        return reply.code(400).send({
+          error: { code: 'INVALID_CONTENT_TYPE', message: 'Content-Type must be application/json', recoverable: true },
+        });
+      }
+    }
+  });
+
+  // Register routes
+  await app.register(healthRoutes);
+  await app.register(servicesRoutes);
+  await app.register(missionsRoutes);
+  await app.register(activityRoutes);
+}
+
+// Global error handler
+app.setErrorHandler(async (error, request, reply) => {
+  request.log.error(error);
+  
+  // Zod validation errors
+  if (error.name === 'ZodError') {
+    return reply.code(400).send({
+      error: { code: 'VALIDATION_ERROR', message: 'Invalid request data', recoverable: true, details: error.errors },
+    });
+  }
+  
+  // Policy denied - don't expose internal details
+  if (error.name === 'PolicyDeniedError') {
+    return reply.code(403).send({
+      error: { code: error.code, message: error.message, recoverable: false },
+    });
+  }
+  
+  // Payment uncertain
+  if (error.name === 'PaymentStatusUncertainError') {
+    return reply.code(409).send({
+      error: { code: 'PAYMENT_UNCERTAIN', message: 'Payment outcome uncertain, check activity', recoverable: true },
+    });
+  }
+  
+  // Generic error
+  const statusCode = error.statusCode || 500;
+  return reply.code(statusCode).send({
+    error: { 
+      code: 'INTERNAL_ERROR', 
+      message: config.isDevelopment ? error.message : 'Internal server error', 
+      recoverable: false 
+    },
+  });
+});
+
+// 404 handler
+app.setNotFoundHandler(async (request, reply) => {
+  return reply.code(404).send({
+    error: { code: 'NOT_FOUND', message: 'Route not found', recoverable: false },
+  });
+});
+
+// Graceful shutdown
+const shutdown = async () => {
+  console.log('\n🛑 Shutting down...');
+  await app.close();
+  process.exit(0);
+};
+
+process.on('SIGTERM', shutdown);
+process.on('SIGINT', shutdown);
+
+// Start server
+async function start() {
+  try {
+    await registerPlugins();
+    
+    // Verify database connection
+    if (!checkConnection()) {
+      throw new Error('Database connection failed');
+    }
+    
+    await app.listen({ port: config.apiPort, host: '0.0.0.0' });
+    
+    console.log(`
+╔══════════════════════════════════════════════════════════════╗
+║  OrbitGuard API Server                                        ║
+║  ──────────────────────────────────────────────────────────  ║
+║  Network:     ${config.stellarNetwork.padEnd(40)} ║
+║  API Port:    ${String(config.apiPort).padEnd(40)} ║
+║  Web Origin:  ${config.webOrigin.padEnd(40)} ║
+║  Environment: ${'development'.padEnd(40)} ║
+╚══════════════════════════════════════════════════════════════╝
+    `);
+    
+  } catch (error) {
+    console.error('❌ Failed to start server:', error);
+    process.exit(1);
+  }
+}
+
+start();
