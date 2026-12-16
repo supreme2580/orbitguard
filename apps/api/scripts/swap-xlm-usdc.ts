@@ -5,21 +5,35 @@
 
 import { config as loadEnv } from 'dotenv';
 import { resolve } from 'path';
-import { fileURLToPath } from 'url';
 
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = resolve(__filename, '..', '..', '..', '..');
-loadEnv({ path: resolve(__dirname, '.env') });
+// From apps/api/scripts/swap-xlm-usdc.ts -> go up 4 levels to workspace root
+const workspaceRoot = resolve(__filename, '..', '..', '..', '..');
+loadEnv({ path: resolve(workspaceRoot, '.env') });
 
 import { Keypair, Horizon, rpc, Networks, TransactionBuilder, Asset, Operation } from '@stellar/stellar-sdk';
 
-const SECRET_KEY = process.env.STELLAR_SECRET_KEY || 'SDSXCEWFY6J7GN4EV562QNNO7MGLO6S3XOWU5YFBKM4S2L4U4TCYMSZC';
+// Secrets come ONLY from the workspace .env (gitignored). Never hardcode keys.
+const SECRET_KEY = process.env.STELLAR_SECRET_KEY;
+
 const HORIZON_URL = 'https://horizon-testnet.stellar.org';
 const RPC_URL = 'https://soroban-testnet.stellar.org';
 
 const USDC_ISSUER = 'GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5';
-const USDC_ASSET = new Asset('USDC', USDC_ISSUER, 'credit_alphanum4');
+const USDC_ASSET = new Asset('USDC', USDC_ISSUER);
 const XLM_ASSET = Asset.native();
+
+/** Shape of the Horizon /paths/strict-send response (only the fields we use). */
+interface StrictSendPath {
+  destination_amount: string;
+  path: Array<{
+    asset_type: string;
+    asset_code?: string;
+    asset_issuer?: string;
+  }>;
+}
+interface StrictSendResponse {
+  records?: StrictSendPath[];
+}
 
 async function findPath(horizon: Horizon.Server, sourceAccount: string, sendAsset: Asset, destAsset: Asset, sendAmount: string) {
   // Use Horizon's paths endpoint directly via fetch
@@ -52,12 +66,17 @@ async function findPath(horizon: Horizon.Server, sourceAccount: string, sendAsse
     const err = await response.text();
     throw new Error(`Path finding failed: ${response.status} ${err}`);
   }
-  return response.json();
+  return (await response.json()) as StrictSendResponse;
 }
 
 async function main() {
   console.log('🔄 XLM → USDC Swap via Stellar Built-in DEX');
   console.log('============================================\n');
+
+  if (!SECRET_KEY) {
+    console.error('❌ STELLAR_SECRET_KEY is not set. Add it to the workspace .env file.');
+    process.exit(1);
+  }
 
   const keypair = Keypair.fromSecret(SECRET_KEY);
   const publicKey = keypair.publicKey();
@@ -71,12 +90,12 @@ async function main() {
   console.log(`\nBalances before:`);
   for (const b of account.balances) {
     if (b.asset_type === 'native') console.log(`  XLM: ${b.balance}`);
-    else console.log(`  ${b.asset_code}: ${b.balance}`);
+    else if ('asset_code' in b) console.log(`  ${b.asset_code}: ${b.balance}`);
   }
 
-  // Check USDC trustline
-  const hasUSDCTrustline = account.balances.some(b => 
-    b.asset_type !== 'native' && b.asset_code === 'USDC' && b.asset_issuer === USDC_ISSUER
+  // Check USDC trustline (narrow to credit assets via the asset_code property)
+  const hasUSDCTrustline = account.balances.some(b =>
+    'asset_code' in b && b.asset_code === 'USDC' && b.asset_issuer === USDC_ISSUER
   );
   
   if (!hasUSDCTrustline) {
@@ -101,12 +120,16 @@ async function main() {
     
     if (pathResult.records && pathResult.records.length > 0) {
       const best = pathResult.records[0];
+      if (!best) throw new Error('Malformed paths response: empty record');
       destMin = best.destination_amount;
-      path = best.path.map((p: any) => {
+      path = best.path.map((p) => {
         if (p.asset_type === 'native') return XLM_ASSET;
-        return new Asset(p.asset_code, p.asset_issuer, p.asset_type);
+        if (!p.asset_code || !p.asset_issuer) {
+          throw new Error('Path asset missing code or issuer');
+        }
+        return new Asset(p.asset_code, p.asset_issuer);
       });
-      console.log(`   ✅ Path found: ${best.path.map((p: any) => p.asset_code || 'XLM').join(' → ')}`);
+      console.log(`   ✅ Path found: ${best.path.map((p) => p.asset_code || 'XLM').join(' → ')}`);
       console.log(`   Destination min: ${destMin} USDC`);
     } else {
       // Direct path
@@ -143,7 +166,7 @@ async function main() {
     console.log('\nBalances after:');
     for (const b of newAccount.balances) {
       if (b.asset_type === 'native') console.log(`  XLM: ${b.balance}`);
-      else console.log(`  ${b.asset_code}: ${b.balance}`);
+      else if ('asset_code' in b) console.log(`  ${b.asset_code}: ${b.balance}`);
     }
     
   } catch (e) {
@@ -176,7 +199,7 @@ async function main() {
       console.log('\nBalances after:');
       for (const b of newAccount.balances) {
         if (b.asset_type === 'native') console.log(`  XLM: ${b.balance}`);
-        else console.log(`  ${b.asset_code}: ${b.balance}`);
+        else if ('asset_code' in b) console.log(`  ${b.asset_code}: ${b.balance}`);
       }
     } catch (e2) {
       console.error('❌ Direct also failed:', String(e2).slice(0, 300));

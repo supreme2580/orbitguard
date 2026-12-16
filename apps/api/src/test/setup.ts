@@ -1,13 +1,12 @@
 import { config as loadEnv } from 'dotenv';
 import { resolve } from 'path';
-import { fileURLToPath } from 'url';
 
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = resolve(__filename, '..', '..', '..', '..');
-loadEnv({ path: resolve(__dirname, '.env') });
+// From apps/api/src/test/setup.ts -> go up 5 levels to workspace root
+const workspaceRoot = resolve(__filename, '..', '..', '..', '..', '..');
+loadEnv({ path: resolve(workspaceRoot, '.env') });
 
 import { beforeEach, afterEach } from 'vitest';
-import { db, sqlite } from '../db';
+import { sqlite } from '../db';
 
 const createTables = `
 -- Missions
@@ -157,7 +156,7 @@ beforeEach(async () => {
   // Drop all tables in reverse dependency order
   for (const table of TABLES) {
     try {
-      const result = sqlite.exec(`DROP TABLE IF EXISTS ${table};`);
+      sqlite.exec(`DROP TABLE IF EXISTS ${table};`);
     } catch (e) {
       console.warn(`[TEST SETUP] Failed to drop ${table}:`, e);
     }

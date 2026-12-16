@@ -7,24 +7,16 @@
 
 import { db, withTransaction, generateId, nowISO } from '../../db';
 import * as schema from '../../db/schema';
-import { eq, and, desc } from 'drizzle-orm';
-import { config } from '../../config';
+import { eq, and } from 'drizzle-orm';
+import type {
+  NewsCategory,
+  ServiceKey} from '@orbitguard/shared';
 import {
-  USDCAmountUnitsSchema,
-  StellarAddressSchema,
   STELLAR_TESTNET_NETWORK,
   XLM402_PROVIDER_ORIGIN,
-  X402_SCHEME_EXACT,
-  MissionStatus,
-  NewsCategory,
-  ServiceKey,
   formatUSDC,
-  parseUSDC,
-  USDC_BASE_UNITS_PER_USDC,
 } from '@orbitguard/shared';
-import { getTestnetUSDCSAC } from '../stellar';
 import { xlm402Provider } from '../xlm402';
-import { z } from 'zod';
 
 // ============================================================================
 // Types
@@ -61,11 +53,6 @@ export interface ApprovedDomainData {
  * This is called when mission is APPROVED
  */
 export async function createMissionPolicy(data: MissionPolicyData): Promise<void> {
-  const usdcSac = await getTestnetUSDCSAC();
-  const totalBudgetUnits = parseUSDC(data.totalBudgetUsdc);
-  const maxPerRequestUnits = parseUSDC(data.maxPerRequestUsdc);
-  const expiresAt = new Date(Date.now() + data.expiryMinutes * 60 * 1000).toISOString();
-  
   // Get allowed routes from XLM402 catalogue
   const catalog = await xlm402Provider.getCatalog();
   const testnetServices = catalog.filter(s => s.testnet === true && s.network === STELLAR_TESTNET_NETWORK);
@@ -83,14 +70,8 @@ export async function createMissionPolicy(data: MissionPolicyData): Promise<void
     }));
   });
   
-  // Get recipient addresses from catalogue (payTo addresses)
-  const recipientAddresses = [...new Set(testnetServices.map(s => s.path).flatMap(() => {
-    // We'll need to get this from actual 402 challenges
-    return [];
-  }))];
-  
-  // For now, we'll approve recipients on first quote
-  // This is handled in the approval flow
+  // Recipients are approved explicitly in the approval flow once the first
+  // 402 challenge reveals the payTo address (see approveRecipient).
   
   await withTransaction(async (tx) => {
     // Update mission status to APPROVED

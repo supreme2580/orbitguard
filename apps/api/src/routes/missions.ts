@@ -4,33 +4,34 @@
  * Core CRUD and lifecycle for research missions.
  */
 
-import { FastifyInstance } from 'fastify';
-import { z } from 'zod';
+import type { FastifyInstance } from 'fastify';
 import { db, generateId, nowISO, withTransaction } from '../db';
 import * as schema from '../db/schema';
-import { eq, desc, and, count, sql } from 'drizzle-orm';
+import { eq, desc, and, count } from 'drizzle-orm';
 import { config } from '../config';
 import { missionCreationLimiter, missionExecutionLimiter } from '../security';
+import type {
+  MissionStatus,
+  NewsCategory} from '@orbitguard/shared';
 import {
   CreateMissionSchema,
-  MissionStatus,
-  ServiceKey,
-  NewsCategory,
   validateBudgetInputs,
   validateMissionExpiry,
   validateMaxArticles,
   formatUSDC,
 } from '@orbitguard/shared';
-import { createMissionPolicy, approveRecipient, getMissionPolicy, getMissionBudget, startMission, pauseMission, resumeMission, endMission } from '../services/policy';
+import { createMissionPolicy, approveRecipient, getMissionBudget, startMission, pauseMission, resumeMission, endMission } from '../services/policy';
 import { executeMission, resumeMissionAfterApproval } from '../services/agent';
-import { PolicyDeniedError } from '../services/x402';
+import { checkTestnetSetup } from '../services/stellar';
+import { getReportByMission, exportReportToMarkdown, exportReportToJSON } from '../services/reports';
 
 export async function missionsRoutes(app: FastifyInstance) {
   // List missions
   app.get('/api/missions', async (request) => {
-    const page = Math.max(1, Number(request.query.page) || 1);
-    const pageSize = Math.min(50, Math.max(1, Number(request.query.pageSize) || 20));
-    const status = request.query.status as MissionStatus | undefined;
+    const query = request.query as { page?: string; pageSize?: string; status?: MissionStatus };
+    const page = Math.max(1, Number(query.page) || 1);
+    const pageSize = Math.min(50, Math.max(1, Number(query.pageSize) || 20));
+    const status = query.status;
     
     const where = status ? eq(schema.missions.status, status) : undefined;
     
@@ -81,7 +82,6 @@ export async function missionsRoutes(app: FastifyInstance) {
     ]);
     
     // Get wallet balance
-    const { checkTestnetSetup } = await import('../services/stellar');
     const wallet = await checkTestnetSetup(config.stellarSecretKey);
     
     return {
@@ -466,8 +466,6 @@ export async function missionsRoutes(app: FastifyInstance) {
   app.get('/api/missions/:id/report', async (request, reply) => {
     const { id } = request.params as { id: string };
     const { format } = request.query as { format?: 'markdown' | 'json' };
-    
-    const { getReportByMission, exportReportToMarkdown, exportReportToJSON } = await import('../services/reports');
     
     const report = await getReportByMission(id);
     

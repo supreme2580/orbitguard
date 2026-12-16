@@ -10,10 +10,6 @@ import * as schema from './schema';
 import { config } from '../config';
 import { mkdirSync } from 'fs';
 import { dirname, resolve } from 'path';
-import { fileURLToPath } from 'url';
-
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = dirname(__filename);
 
 // Determine database path based on environment
 // Use in-memory database for tests to ensure isolation
@@ -25,8 +21,10 @@ if (!isTest) {
   mkdirSync(dirname(dbPath), { recursive: true });
 }
 
-// Create SQLite database with WAL mode for better concurrency
-export const sqlite = new Database(dbPath);
+// Create SQLite database with WAL mode for better concurrency.
+// Explicit InstanceType annotation keeps the emitted declaration nameable
+// (the underlying BetterSqlite3.Database interface is not exported by name).
+export const sqlite: InstanceType<typeof Database> = new Database(dbPath);
 sqlite.pragma('journal_mode = WAL');
 sqlite.pragma('foreign_keys = ON');
 sqlite.pragma('busy_timeout = 5000');

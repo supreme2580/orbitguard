@@ -5,16 +5,15 @@
 
 import { config as loadEnv } from 'dotenv';
 import { resolve } from 'path';
-import { fileURLToPath } from 'url';
 
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = resolve(__filename, '..', '..', '..', '..');
-loadEnv({ path: resolve(__dirname, '.env') });
+// From apps/api/scripts/setup-testnet.ts -> go up 4 levels to workspace root
+const workspaceRoot = resolve(__filename, '..', '..', '..', '..');
+loadEnv({ path: resolve(workspaceRoot, '.env') });
 
-import { Keypair, Horizon, rpc, Networks } from '@stellar/stellar-sdk';
+import { Keypair, Horizon, Networks, TransactionBuilder, Operation, Asset } from '@stellar/stellar-sdk';
 import { writeFileSync, existsSync, chmodSync, readFileSync } from 'fs';
 
-const ENV_PATH = resolve(__dirname, '.env');
+const ENV_PATH = resolve(workspaceRoot, '.env');
 
 const TESTNET_USDC_ISSUER = 'GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5';
 
@@ -41,13 +40,13 @@ async function addUSDCTrustline(secretKey: string): Promise<string> {
   const horizon = new Horizon.Server('https://horizon-testnet.stellar.org');
   const account = await horizon.loadAccount(keypair.publicKey());
   
-  const transaction = new rpc.TransactionBuilder(account, {
+  const transaction = new TransactionBuilder(account, {
     fee: '100000',
     networkPassphrase: Networks.TESTNET,
   })
     .addOperation(
-      rpc.Operation.changeTrust({
-        asset: new rpc.Asset('USDC', TESTNET_USDC_ISSUER, 'credit_alphanum4'),
+      Operation.changeTrust({
+        asset: new Asset('USDC', TESTNET_USDC_ISSUER),
         source: keypair.publicKey(),
       })
     )
@@ -73,7 +72,8 @@ async function checkTestnetSetup(secretKey?: string) {
     const horizon = new Horizon.Server('https://horizon-testnet.stellar.org');
     const account = await horizon.loadAccount(publicKey);
     
-    const usdcBalance = account.balances.find(b => b.asset_type !== 'native' && b.asset_code === 'USDC' && b.asset_issuer === TESTNET_USDC_ISSUER);
+    // Narrow to credit assets: only BalanceLineAsset carries asset_code/asset_issuer.
+    const usdcBalance = account.balances.find(b => 'asset_code' in b && b.asset_code === 'USDC' && b.asset_issuer === TESTNET_USDC_ISSUER);
     const xlmBalance = account.balances.find(b => b.asset_type === 'native');
     const hasTrustline = !!usdcBalance;
     const usdcUnits = usdcBalance ? BigInt(Math.floor(parseFloat(usdcBalance.balance) * 10_000_000)) : 0n;
@@ -136,7 +136,8 @@ async function main() {
     const keypair = Keypair.random();
     secretKey = keypair.secret();
     console.log(`   Public: ${keypair.publicKey()}`);
-    console.log(`   Secret: ${secretKey}`);
+    // Never print full secrets; the key is written to .env (mode 600) below.
+    console.log(`   Secret: ${secretKey.slice(0, 8)}... (full value saved to .env)`);
     isNewKey = true;
   } else {
     console.log('\n🔑 Using existing testnet secret key');

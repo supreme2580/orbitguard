@@ -419,6 +419,66 @@ export function parseUSDC(input: string): number {
   return Number(whole) * USDC_BASE_UNITS_PER_USDC + Number(paddedDecimal);
 }
 
+// ============================================================================
+// Atomic (base-unit) USDC helpers — used for x402 payment amounts
+// ============================================================================
+//
+// The x402 v2 Stellar `amount` field is an ATOMIC integer string (USDC has 7
+// decimals, so 1 USDC = "10000000"). It is NOT a human-readable decimal and
+// must never be passed through parseUSDC(). These helpers parse/format atomic
+// units strictly with BigInt and reject anything malformed, negative, or
+// non-integer. No silent rounding or truncation.
+
+const ATOMIC_USDC_REGEX = /^\d+$/;
+
+/**
+ * Parse an x402 atomic USDC amount (integer string, base units) into a BigInt.
+ * Throws on empty, negative, decimal, whitespace, exponent, or non-digit input.
+ */
+export function parseAtomicUSDC(amount: string): bigint {
+  if (typeof amount !== 'string') {
+    throw new Error(`Atomic USDC amount must be a string, got ${typeof amount}`);
+  }
+  const trimmed = amount.trim();
+  if (!ATOMIC_USDC_REGEX.test(trimmed)) {
+    throw new Error(`Invalid atomic USDC amount (expected non-negative integer string): "${amount}"`);
+  }
+  const value = BigInt(trimmed);
+  if (value < 0n) {
+    throw new Error(`Atomic USDC amount must be non-negative: "${amount}"`);
+  }
+  return value;
+}
+
+/**
+ * Format atomic USDC base units as a human-readable decimal string (7 decimals).
+ */
+export function formatAtomicUSDC(units: bigint): string {
+  if (units < 0n) {
+    throw new Error(`Cannot format negative atomic USDC: ${units}`);
+  }
+  const divisor = BigInt(USDC_BASE_UNITS_PER_USDC);
+  const whole = units / divisor;
+  const fractional = units % divisor;
+  if (fractional === 0n) {
+    return `${whole}.00`;
+  }
+  const fracStr = fractional.toString().padStart(USDC_DECIMALS, '0').replace(/0+$/, '');
+  return `${whole}.${fracStr}`;
+}
+
+/**
+ * Convert a mission budget stored as a JS number (atomic units) to BigInt for
+ * exact comparison against x402 atomic amounts. Safe because mission budgets
+ * are far below Number.MAX_SAFE_INTEGER.
+ */
+export function toAtomicBigInt(units: number): bigint {
+  if (!Number.isInteger(units) || units < 0) {
+    throw new Error(`Mission budget units must be a non-negative integer, got ${units}`);
+  }
+  return BigInt(units);
+}
+
 export function isTestnetNetwork(network: string): boolean {
   return network === 'stellar:testnet';
 }

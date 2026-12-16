@@ -1,5 +1,4 @@
-import { describe, it, expect, beforeEach } from 'vitest';
-import { db, generateId } from '../db';
+import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { missionsRoutes } from './missions';
 import Fastify from 'fastify';
 import { config } from '../config';

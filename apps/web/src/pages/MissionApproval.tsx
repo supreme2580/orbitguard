@@ -2,7 +2,8 @@ import { useEffect, useState } from 'react';
 import { useParams, useNavigate, Link } from 'react-router-dom';
 import { ArrowLeft, CheckCircle, AlertCircle, Loader2, Shield, Clock, FileText, Layers, UserCheck } from 'lucide-react';
 import { missionsApi } from '../lib/api';
-import { formatUSDC, MissionStatus } from '@orbitguard/shared';
+import type { MissionStatus } from '@orbitguard/shared';
+import { formatUSDC } from '@orbitguard/shared';
 
 const statusConfig: Record<MissionStatus, { label: string; color: string }> = {
   DRAFT: { label: 'Draft', color: 'badge-neutral' },

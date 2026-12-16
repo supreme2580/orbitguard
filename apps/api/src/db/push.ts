@@ -12,11 +12,7 @@ import '../scripts/load-env';
 
 import Database from 'better-sqlite3';
 import { mkdirSync } from 'fs';
-import { dirname, resolve } from 'path';
-import { fileURLToPath } from 'url';
-
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = dirname(__filename);
+import { dirname } from 'path';
 
 // Load config manually to get database URL
 const config = {
@@ -182,7 +178,7 @@ async function push() {
       SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'
     `).all();
     
-    console.log('📋 Tables:', tables.map(t => t.name).join(', '));
+    console.log('📋 Tables:', (tables as Array<{ name: string }>).map(t => t.name).join(', '));
   } catch (error) {
     console.error('❌ Failed to create tables:', error);
     process.exit(1);

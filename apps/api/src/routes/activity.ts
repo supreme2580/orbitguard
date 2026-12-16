@@ -4,25 +4,37 @@
  * Audit ledger and payment evidence.
  */
 
-import { FastifyInstance } from 'fastify';
-import { z } from 'zod';
+import type { FastifyInstance } from 'fastify';
 import { db } from '../db';
 import * as schema from '../db/schema';
-import { eq, desc, and, or, sql, like, ilike, count } from 'drizzle-orm';
+import { eq, desc, and, or, sql, ilike, count } from 'drizzle-orm';
 import { formatUSDC } from '@orbitguard/shared';
 import { lookupTransaction } from '../services/stellar';
+import { confirmSettlement, releaseReservation } from '../services/x402';
+
+interface ActivityQuery {
+  page?: string;
+  pageSize?: string;
+  missionId?: string;
+  status?: string;
+  service?: string;
+  search?: string;
+  fromDate?: string;
+  toDate?: string;
+}
 
 export async function activityRoutes(app: FastifyInstance) {
   // Activity ledger with filters
   app.get('/api/activity', async (request) => {
-    const page = Math.max(1, Number(request.query.page) || 1);
-    const pageSize = Math.min(100, Math.max(1, Number(request.query.pageSize) || 50));
-    const missionId = request.query.missionId as string | undefined;
-    const status = request.query.status as string | undefined;
-    const service = request.query.service as string | undefined;
-    const search = request.query.search as string | undefined;
-    const fromDate = request.query.fromDate as string | undefined;
-    const toDate = request.query.toDate as string | undefined;
+    const query = request.query as ActivityQuery;
+    const page = Math.max(1, Number(query.page) || 1);
+    const pageSize = Math.min(100, Math.max(1, Number(query.pageSize) || 50));
+    const missionId = query.missionId;
+    const status = query.status;
+    const service = query.service;
+    const search = query.search;
+    const fromDate = query.fromDate;
+    const toDate = query.toDate;
     
     // Build where conditions
     const conditions = [];
@@ -142,35 +154,19 @@ export async function activityRoutes(app: FastifyInstance) {
     const evidence = await lookupTransaction(payment.transactionHash);
     
     if (evidence && evidence.confirmed && evidence.successful) {
-      // Confirm settlement
-      await db.update(schema.paymentAttempts)
-        .set({
-          status: 'SETTLED',
-          chainVerified: true,
-          chainLedger: evidence.ledger,
-          updatedAt: new Date().toISOString(),
-        })
-        .where(eq(schema.paymentAttempts.id, id));
-      
-      // Update mission budget
-      const { confirmSettlement } = await import('../services/x402');
-      await confirmSettlement(payment.missionId, payment.amountUnits, id);
+      // Conclusive on-chain success: consume the retained reservation exactly once.
+      await confirmSettlement(
+        id,
+        payment.missionId,
+        payment.amountUnits,
+        payment.transactionHash,
+        { confirmed: evidence.confirmed, successful: evidence.successful, ledger: evidence.ledger }
+      );
       
       return { success: true, status: 'SETTLED', evidence };
     } else if (evidence && evidence.confirmed && !evidence.successful) {
-      // Payment failed on chain
-      await db.update(schema.paymentAttempts)
-        .set({
-          status: 'FAILED',
-          chainVerified: true,
-          chainLedger: evidence.ledger,
-          updatedAt: new Date().toISOString(),
-        })
-        .where(eq(schema.paymentAttempts.id, id));
-      
-      // Release reservation
-      const { releaseReservation } = await import('../services/x402');
-      await releaseReservation(payment.missionId, payment.amountUnits, id);
+      // Conclusive on-chain failure: release the retained reservation, mark FAILED.
+      await releaseReservation(id, payment.missionId);
       
       return { success: true, status: 'FAILED', evidence };
     }

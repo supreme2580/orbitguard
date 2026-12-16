@@ -2,7 +2,7 @@
  * Health and Network Routes
  */
 
-import { FastifyInstance } from 'fastify';
+import type { FastifyInstance } from 'fastify';
 import { config } from '../config';
 import { checkTestnetSetup } from '../services/stellar';
 import { xlm402Provider } from '../services/xlm402';
@@ -12,7 +12,8 @@ export async function healthRoutes(app: FastifyInstance) {
   // Health check
   app.get('/api/health', async () => {
     const dbHealthy = checkConnection();
-    let xlm402Health = { healthy: false, error: 'timeout' };
+    type Xlm402Health = Awaited<ReturnType<typeof xlm402Provider.checkHealth>>;
+    let xlm402Health: Xlm402Health = { healthy: false, error: 'timeout' };
     
     // Add timeout to xlm402 health check
     try {
@@ -22,7 +23,7 @@ export async function healthRoutes(app: FastifyInstance) {
           setTimeout(() => reject(new Error('timeout')), 3000)
         )
       ]);
-    } catch (e) {
+    } catch {
       xlm402Health = { healthy: false, error: 'timeout' };
     }
     

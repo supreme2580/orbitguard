@@ -2,7 +2,8 @@ import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Plus, Loader2, AlertCircle, CheckCircle, Clock, DollarSign, TrendingUp, FileText } from 'lucide-react';
 import { missionsApi } from '../lib/api';
-import { formatUSDC, formatRelativeTime, MissionStatus } from '@orbitguard/shared';
+import type { MissionStatus } from '@orbitguard/shared';
+import { formatUSDC, formatRelativeTime } from '@orbitguard/shared';
 
 const statusConfig: Record<MissionStatus, { label: string; color: string; icon: React.ReactNode }> = {
   DRAFT: { label: 'Draft', color: 'badge-neutral', icon: <Clock className="w-3 h-3" /> },

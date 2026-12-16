@@ -7,7 +7,21 @@
 import { db } from '../../db';
 import * as schema from '../../db/schema';
 import { eq } from 'drizzle-orm';
-import { Report } from '@orbitguard/shared';
+import type { Report } from '@orbitguard/shared';
+
+type ReportRow = typeof schema.reports.$inferSelect;
+
+/**
+ * Map a reports-table row to the shared Report type: `sources` is stored as a
+ * JSON string and `agentMode` as plain text, so both need conversion.
+ */
+function toReport(row: ReportRow): Report {
+  return {
+    ...row,
+    sources: JSON.parse(row.sources) as Report['sources'],
+    agentMode: row.agentMode as Report['agentMode'],
+  };
+}
 
 export async function getReportByMission(missionId: string): Promise<Report | null> {
   const mission = await db.query.missions.findFirst({
@@ -17,7 +31,7 @@ export async function getReportByMission(missionId: string): Promise<Report | nu
     },
   });
   
-  return mission?.report ?? null;
+  return mission?.report ? toReport(mission.report) : null;
 }
 
 export async function getReportById(reportId: string): Promise<Report | null> {
@@ -25,7 +39,7 @@ export async function getReportById(reportId: string): Promise<Report | null> {
     where: eq(schema.reports.id, reportId),
   });
   
-  return report ?? null;
+  return report ? toReport(report) : null;
 }
 
 export function exportReportToMarkdown(report: Report): string {

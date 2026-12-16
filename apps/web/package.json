@@ -33,9 +33,13 @@
     "postcss": "^8.4.0",
     "autoprefixer": "^10.4.0",
     "vitest": "^2.0.0",
+    "jsdom": "^24.0.0",
     "@testing-library/react": "^16.0.0",
     "@testing-library/jest-dom": "^6.4.0",
     "eslint": "^9.0.0",
+    "@eslint/js": "^9.0.0",
+    "typescript-eslint": "^8.0.0",
+    "eslint-plugin-react": "^7.34.0",
     "eslint-plugin-react-hooks": "^5.0.0",
     "eslint-plugin-react-refresh": "^0.4.0",
     "playwright": "^1.45.0"

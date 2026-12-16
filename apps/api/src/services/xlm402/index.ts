@@ -6,12 +6,9 @@
  */
 
 import { config } from '../../config';
-import { executeGuardedPayment, PolicyDeniedError, PaymentStatusUncertainError } from '../x402';
-import { generateId, nowISO } from '../../db';
-import { db } from '../../db';
-import * as schema from '../../db/schema';
-import { eq, and } from 'drizzle-orm';
-import { NewsHeadline, ScrapedArticle, NewsCategory } from '@orbitguard/shared';
+import { executeGuardedPayment } from '../x402';
+import { generateId } from '../../db';
+import type { NewsHeadline, ScrapedArticle, NewsCategory } from '@orbitguard/shared';
 import { z } from 'zod';
 
 // ============================================================================

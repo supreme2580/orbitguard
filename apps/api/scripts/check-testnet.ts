@@ -64,14 +64,14 @@ async function main() {
   
   // Overall status
   console.log('\n📊 Overall Status:');
-  const ready = wallet.configured && wallet.hasTrustline && wallet.usdcBalanceUnits > 0n && health.healthy;
+  const ready = wallet.configured && wallet.hasTrustline && wallet.usdcBalanceUnits > 0 && health.healthy;
   console.log(`   Ready for demo: ${ready ? '✅ YES' : '❌ NO'}`);
   
   if (!ready) {
     console.log('\n   Missing:');
     if (!wallet.configured) console.log('     - Wallet not configured');
     if (!wallet.hasTrustline) console.log('     - USDC trustline missing');
-    if (wallet.usdcBalanceUnits === 0n) console.log('     - No USDC balance');
+    if (wallet.usdcBalanceUnits === 0) console.log('     - No USDC balance');
     if (!health.healthy) console.log('     - XLM402 service unavailable');
   }
   

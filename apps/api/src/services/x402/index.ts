@@ -1,32 +1,57 @@
 /**
  * OrbitGuard x402 Payment Service
- * 
- * Implements the guarded payment client that enforces policy BEFORE signing.
- * This is the critical security component - the signer is NEVER invoked
- * if policy checks fail.
+ *
+ * Enforces application-level spending policy BEFORE the Stellar signer is ever
+ * invoked, using the official x402 v2 SDK client lifecycle hooks.
+ *
+ * Security model (the product's central promise):
+ *   1. A dedicated x402Client is built per payment attempt (no shared mutable state).
+ *   2. `onBeforePaymentCreation` runs our DB-backed policy. If ANY check fails it
+ *      returns { abort: true }, which makes the SDK throw BEFORE calling the
+ *      scheme's createPaymentPayload (the signer). The signer is never invoked.
+ *   3. `onAfterPaymentCreation` records that signing succeeded, so we can tell
+ *      "failed before signing" (release reservation) from "failed after signing"
+ *      (UNCERTAIN, retain reservation).
+ *   4. A payment is only marked SETTLED after a successful HTTP response, a
+ *      decoded PAYMENT-RESPONSE with success === true, a non-empty transaction
+ *      id, AND on-chain confirmation of that transaction.
+ *
+ * Amounts: x402 v2 Stellar `amount` is an ATOMIC integer string (USDC 7 decimals).
+ * It is parsed with the strict BigInt helper `parseAtomicUSDC` and never passed
+ * through the human-readable `parseUSDC`.
  */
 
-import { createEd25519Signer, ExactStellarScheme, wrapFetchWithPaymentFromConfig } from '@x402/stellar/exact/client';
-import { PaymentRequirements } from '@x402/fetch';
+import { createEd25519Signer } from '@x402/stellar';
+import { ExactStellarScheme } from '@x402/stellar/exact/client';
+import {
+  x402Client,
+  wrapFetchWithPayment,
+  decodePaymentResponseHeader,
+} from '@x402/fetch';
+import type { PaymentRequirements } from '@x402/fetch';
+
+// SettleResponse is not re-exported by @x402/fetch and @x402/core is not a direct
+// dependency, so derive its shape from the decoder's return type.
+type SettleResponse = ReturnType<typeof decodePaymentResponseHeader>;
 import { config } from '../../config';
 import { db, withTransaction, generateId, nowISO } from '../../db';
 import * as schema from '../../db/schema';
-import { eq, and, count } from 'drizzle-orm';
+import { eq, and, ne, count } from 'drizzle-orm';
+import type {
+  DenialReason,
+  PaymentChallenge} from '@orbitguard/shared';
 import {
-  parseUSDC,
-  formatUSDC,
+  parseAtomicUSDC,
+  formatAtomicUSDC,
+  toAtomicBigInt,
   STELLAR_TESTNET_NETWORK,
   X402_SCHEME_EXACT,
-  XLM402_PROVIDER_ORIGIN,
-  PaymentStatus,
-  DenialReason,
-  PaymentChallenge,
-  USDCAmountUnitsSchema,
-  StellarAddressSchema,
-  StellarContractAddressSchema,
+  XLM402_PROVIDER_ORIGIN
 } from '@orbitguard/shared';
-import { z } from 'zod';
-import { getTestnetUSDCSAC } from '../stellar';
+import { getTestnetUSDCSAC, lookupTransaction } from '../stellar';
+
+// Re-export for callers that import PaymentChallenge type from here historically
+export type { PaymentChallenge };
 
 // ============================================================================
 // Types
@@ -36,8 +61,9 @@ export interface PolicyCheckResult {
   allowed: boolean;
   denialCode?: DenialReason;
   message: string;
-  paymentChallenge?: PaymentChallenge;
-  reservationId?: string;
+  /** Atomic USDC amount (base units) parsed from the challenge, when valid. */
+  amountUnits?: bigint;
+  payTo?: string;
 }
 
 export interface PaymentExecutionResult {
@@ -62,12 +88,12 @@ export interface GuardedFetchOptions {
 }
 
 /**
- * PolicyDeniedError - thrown when policy rejects a payment BEFORE signing
+ * PolicyDeniedError - thrown when policy rejects a payment BEFORE signing.
  */
 export class PolicyDeniedError extends Error {
   public readonly code: DenialReason;
   public readonly paymentAttemptId: string;
-  
+
   constructor(code: DenialReason, message: string, paymentAttemptId: string) {
     super(message);
     this.name = 'PolicyDeniedError';
@@ -77,166 +103,193 @@ export class PolicyDeniedError extends Error {
 }
 
 /**
- * PaymentStatusUncertainError - thrown when settlement outcome is uncertain
+ * PaymentStatusUncertainError - thrown when the payment was signed/transmitted
+ * but its settlement outcome cannot be established. The reservation is RETAINED.
  */
 export class PaymentStatusUncertainError extends Error {
   public readonly paymentAttemptId: string;
-  public readonly reservationId: string;
-  
-  constructor(message: string, paymentAttemptId: string, reservationId: string) {
+
+  constructor(message: string, paymentAttemptId: string) {
     super(message);
     this.name = 'PaymentStatusUncertainError';
     this.paymentAttemptId = paymentAttemptId;
-    this.reservationId = reservationId;
   }
 }
 
 // ============================================================================
-// Payment Challenge Parser
+// URL / origin validation (Task 5)
 // ============================================================================
 
-/**
- * Parse x402 payment challenge from 402 response
- * Uses the official SDK's parser to avoid version mismatches
- */
-export async function parsePaymentChallenge(
-  response: Response
-): Promise<PaymentChallenge | null> {
-  // The x402 challenge is in the response body
-  const challengeData = await response.json().catch(() => null);
-  if (!challengeData) return null;
-  
-  // x402 response format: { "x402": { ...challenge } }
-  const challenge = challengeData.x402 || challengeData;
-  
-  // Validate required fields
-  const parsed = z.object({
-    scheme: z.literal(X402_SCHEME_EXACT),
-    network: z.literal(STELLAR_TESTNET_NETWORK),
-    asset: StellarContractAddressSchema,
-    amount: z.string(),
-    payTo: StellarAddressSchema,
-    resource: z.string(),
-    description: z.string().optional(),
-    mimeType: z.string().optional(),
-    maxAmount: z.string().optional(),
-    outputSchema: z.unknown().optional(),
-  }).safeParse(challenge);
-  
-  if (!parsed.success) {
-    console.warn('Invalid payment challenge format:', parsed.error);
-    return null;
+/** Exact-origin check: parse the URL and compare origin, never string prefix. */
+function isExactOrigin(urlString: string, expectedOrigin: string): boolean {
+  try {
+    const url = new URL(urlString);
+    if (url.protocol !== 'https:') return false;
+    return url.origin === expectedOrigin;
+  } catch {
+    return false;
   }
-  
-  return parsed.data;
+}
+
+/** SSRF-safe article URL validation. Fails closed. */
+function validateArticleUrl(urlString: string): { valid: boolean; reason?: string } {
+  let url: URL;
+  try {
+    url = new URL(urlString);
+  } catch {
+    return { valid: false, reason: 'Invalid URL format' };
+  }
+
+  if (url.protocol !== 'https:') {
+    return { valid: false, reason: 'Only HTTPS URLs allowed' };
+  }
+  if (url.username || url.password) {
+    return { valid: false, reason: 'URL credentials not allowed' };
+  }
+  if (url.port && url.port !== '443') {
+    return { valid: false, reason: 'Non-standard ports not allowed' };
+  }
+
+  const host = url.hostname.toLowerCase();
+
+  // Reject IP literals outright (avoids DNS-rebinding surprises for this MVP).
+  if (/^\d+\.\d+\.\d+\.\d+$/.test(host) || host.includes(':')) {
+    return { valid: false, reason: 'IP literal hostnames not allowed' };
+  }
+
+  // Reject obvious private/reserved names.
+  const blocked = [
+    /^localhost$/i,
+    /\.localhost$/i,
+    /^127\./,
+    /^10\./,
+    /^192\.168\./,
+    /^172\.(1[6-9]|2\d|3[0-1])\./,
+    /^169\.254\./,
+    /^0\./,
+    /^::1$/,
+    /^fc00:/i,
+    /^fe80:/i,
+  ];
+  if (blocked.some((r) => r.test(host))) {
+    return { valid: false, reason: 'Private/reserved IP addresses not allowed' };
+  }
+
+  return { valid: true };
 }
 
 // ============================================================================
-// Policy Engine
+// Policy evaluation (Task 2) — pure DB checks against the selected requirements
 // ============================================================================
 
-/**
- * Check all policy rules BEFORE allowing payment to proceed
- * This is the critical guard - signer is NEVER called if this fails
- */
-export async function checkPaymentPolicy(
+async function evaluatePolicy(
   missionId: string,
-  challenge: PaymentChallenge,
-  options: {
-    serviceKey: string;
-    httpMethod: string;
-    route: string;
-    resourceUrl?: string;
-    requestId: string;
-  }
+  requirements: PaymentRequirements,
+  paymentRequired: { resource?: { url?: string } } | undefined,
+  options: GuardedFetchOptions,
+  paymentAttemptId: string
 ): Promise<PolicyCheckResult> {
-  // 1. Load mission
+  const deny = (denialCode: DenialReason, message: string): PolicyCheckResult => ({
+    allowed: false,
+    denialCode,
+    message,
+  });
+
+  // 1. Mission exists
   const mission = await db.query.missions.findFirst({
     where: eq(schema.missions.id, missionId),
   });
-  
-  if (!mission) {
-    return { allowed: false, denialCode: 'MISSION_NOT_APPROVED', message: 'Mission not found' };
-  }
-  
-  // 2. Check mission status
+  if (!mission) return deny('MISSION_NOT_APPROVED', 'Mission not found');
+
+  // 2. Mission status
   if (mission.status !== 'APPROVED' && mission.status !== 'RUNNING') {
-    return { allowed: false, denialCode: 'MISSION_NOT_APPROVED', message: `Mission status ${mission.status} cannot spend` };
+    return deny('MISSION_NOT_APPROVED', `Mission status ${mission.status} cannot spend`);
   }
-  
-  // 3. Check expiry
-  if (new Date(mission.expiresAt) < new Date()) {
-    return { allowed: false, denialCode: 'MISSION_EXPIRED', message: 'Mission has expired' };
+
+  // 3. Expiry
+  if (new Date(mission.expiresAt).getTime() <= Date.now()) {
+    return deny('MISSION_EXPIRED', 'Mission has expired');
   }
-  
-  // 4. Check request ID uniqueness (idempotency)
-  const existingAttempt = await db.query.paymentAttempts.findFirst({
-    where: eq(schema.paymentAttempts.requestId, options.requestId),
+
+  // 4. Idempotency: block a requestId that already settled or is in flight
+  const dupe = await db.query.paymentAttempts.findFirst({
+    where: and(
+      eq(schema.paymentAttempts.requestId, options.requestId),
+      ne(schema.paymentAttempts.id, paymentAttemptId)
+    ),
   });
-  if (existingAttempt && existingAttempt.status === 'SETTLED') {
-    return { allowed: false, denialCode: 'REQUEST_LIMIT_REACHED', message: 'Request already settled' };
+  if (
+    dupe &&
+    ['RESERVED', 'SIGNING', 'SETTLING', 'SETTLED', 'UNCERTAIN'].includes(dupe.status)
+  ) {
+    return deny('REQUEST_LIMIT_REACHED', 'Request already paid or in progress');
   }
-  
-  // 5. Validate provider origin
-  if (!challenge.resource.startsWith(XLM402_PROVIDER_ORIGIN)) {
-    return { allowed: false, denialCode: 'SERVICE_NOT_ALLOWLISTED', message: 'Provider origin not allowed' };
+
+  // 5. Provider origin — exact match, from the resource we are actually calling
+  const resourceUrl = paymentRequired?.resource?.url ?? options.resourceUrl;
+  if (!resourceUrl || !isExactOrigin(resourceUrl, XLM402_PROVIDER_ORIGIN)) {
+    return deny('SERVICE_NOT_ALLOWLISTED', 'Provider origin not allowed');
   }
-  
-  // 6. Validate network
-  if (challenge.network !== STELLAR_TESTNET_NETWORK) {
-    return { allowed: false, denialCode: 'NETWORK_NOT_ALLOWED', message: `Only ${STELLAR_TESTNET_NETWORK} allowed` };
+
+  // 6. Network
+  if (requirements.network !== STELLAR_TESTNET_NETWORK) {
+    return deny('NETWORK_NOT_ALLOWED', `Only ${STELLAR_TESTNET_NETWORK} allowed`);
   }
-  
-  // 7. Validate scheme
-  if (challenge.scheme !== X402_SCHEME_EXACT) {
-    return { allowed: false, denialCode: 'SCHEME_NOT_ALLOWED', message: `Only ${X402_SCHEME_EXACT} scheme allowed` };
+
+  // 7. Scheme
+  if (requirements.scheme !== X402_SCHEME_EXACT) {
+    return deny('SCHEME_NOT_ALLOWED', `Only ${X402_SCHEME_EXACT} scheme allowed`);
   }
-  
-  // 8. Validate asset (USDC SAC)
+
+  // 8. Asset (USDC SAC)
   const usdcSac = await getTestnetUSDCSAC();
-  if (challenge.asset !== usdcSac) {
-    return { allowed: false, denialCode: 'ASSET_NOT_ALLOWED', message: 'Invalid payment asset' };
+  if (requirements.asset !== usdcSac) {
+    return deny('ASSET_NOT_ALLOWED', 'Invalid payment asset');
   }
-  
-  // 9. Validate amount
-  let amountUnits: number;
-  try {
-    amountUnits = parseUSDC(challenge.amount);
-  } catch {
-    return { allowed: false, denialCode: 'INVALID_PAYMENT_CHALLENGE', message: 'Invalid amount format' };
-  }
-  
-  if (amountUnits <= 0) {
-    return { allowed: false, denialCode: 'INVALID_PAYMENT_CHALLENGE', message: 'Amount must be positive' };
-  }
-  
-  // 10. Check per-request limit
-  if (amountUnits > mission.maxPerRequestUnits) {
-    return { allowed: false, denialCode: 'PER_REQUEST_LIMIT_EXCEEDED', message: 'Amount exceeds per-request cap' };
-  }
-  
-  // 11. Check available budget (atomic check with reservation)
-  const availableUnits = mission.totalBudgetUnits - mission.spentUnits - mission.reservedUnits;
-  if (amountUnits > availableUnits) {
-    return { allowed: false, denialCode: 'MISSION_BUDGET_EXHAUSTED', message: 'Insufficient mission budget' };
-  }
-  
-  // 12. Validate payTo address is approved
-  const approvedRecipient = await db.query.approvedRecipients.findFirst({
+
+  // 9. Recipient actively approved
+  const recipient = await db.query.approvedRecipients.findFirst({
     where: and(
       eq(schema.approvedRecipients.missionId, missionId),
       eq(schema.approvedRecipients.providerOrigin, XLM402_PROVIDER_ORIGIN),
       eq(schema.approvedRecipients.network, STELLAR_TESTNET_NETWORK),
-      eq(schema.approvedRecipients.publicAddress, challenge.payTo),
+      eq(schema.approvedRecipients.publicAddress, requirements.payTo),
       eq(schema.approvedRecipients.active, true)
     ),
   });
-  
-  if (!approvedRecipient) {
-    return { allowed: false, denialCode: 'RECIPIENT_NOT_APPROVED', message: 'Recipient not approved for this mission' };
+  if (!recipient) {
+    return deny('RECIPIENT_NOT_APPROVED', 'Recipient not approved for this mission');
   }
-  
-  // 13. Validate route/method matches allowed services
+
+  // 10. Amount: strict atomic integer parse
+  let amountUnits: bigint;
+  try {
+    amountUnits = parseAtomicUSDC(requirements.amount);
+  } catch {
+    return deny('INVALID_PAYMENT_CHALLENGE', 'Invalid or non-atomic amount');
+  }
+  if (amountUnits <= 0n) {
+    return deny('INVALID_PAYMENT_CHALLENGE', 'Amount must be positive');
+  }
+  if (amountUnits > BigInt(Number.MAX_SAFE_INTEGER)) {
+    return deny('INVALID_PAYMENT_CHALLENGE', 'Amount too large');
+  }
+
+  // 11. Per-request limit
+  if (amountUnits > toAtomicBigInt(mission.maxPerRequestUnits)) {
+    return deny('PER_REQUEST_LIMIT_EXCEEDED', 'Amount exceeds per-request cap');
+  }
+
+  // 12. Remaining mission budget
+  const available =
+    toAtomicBigInt(mission.totalBudgetUnits) -
+    toAtomicBigInt(mission.spentUnits) -
+    toAtomicBigInt(mission.reservedUnits);
+  if (amountUnits > available) {
+    return deny('MISSION_BUDGET_EXHAUSTED', 'Insufficient mission budget');
+  }
+
+  // 13. Route/method allowlist
   const allowedService = await db.query.missionServices.findFirst({
     where: and(
       eq(schema.missionServices.missionId, missionId),
@@ -245,188 +298,152 @@ export async function checkPaymentPolicy(
       eq(schema.missionServices.enabled, true)
     ),
   });
-  
   if (!allowedService) {
-    return { allowed: false, denialCode: 'SERVICE_NOT_ALLOWLISTED', message: 'Service not allowed for this mission' };
+    return deny('SERVICE_NOT_ALLOWLISTED', 'Service not allowed for this mission');
   }
-  
-  // 14. Check request count limits
-  const settledCountResult = await db.select({ count: count() }).from(schema.paymentAttempts).where(and(
-    eq(schema.paymentAttempts.missionId, missionId),
-    eq(schema.paymentAttempts.status, 'SETTLED')
-  ));
-  const settledCount = settledCountResult[0]?.count || 0;
-  
-  if (settledCount >= 3) { // Max 3 successful requests in demo
-    return { allowed: false, denialCode: 'REQUEST_LIMIT_REACHED', message: 'Maximum successful requests reached' };
+
+  // 14. Request count limits (max 3 settled in demo)
+  const settledRow = await db
+    .select({ count: count() })
+    .from(schema.paymentAttempts)
+    .where(and(eq(schema.paymentAttempts.missionId, missionId), eq(schema.paymentAttempts.status, 'SETTLED')));
+  if ((settledRow[0]?.count ?? 0) >= 3) {
+    return deny('REQUEST_LIMIT_REACHED', 'Maximum successful requests reached');
   }
-  
-  // 15. Check article extraction limit
+
+  // 15. Scrape-specific: article domain approval (FAIL CLOSED) + SSRF + count
   if (options.serviceKey === 'scrape') {
-    const scrapeCountResult = await db.select({ count: count() }).from(schema.paymentAttempts).where(and(
-      eq(schema.paymentAttempts.missionId, missionId),
-      eq(schema.paymentAttempts.serviceKey, 'scrape'),
-      eq(schema.paymentAttempts.status, 'SETTLED')
-    ));
-    const scrapeCount = scrapeCountResult[0]?.count || 0;
-    
-    if (scrapeCount >= mission.maxArticles) {
-      return { allowed: false, denialCode: 'REQUEST_LIMIT_REACHED', message: 'Maximum article extractions reached' };
+    const scrapeRow = await db
+      .select({ count: count() })
+      .from(schema.paymentAttempts)
+      .where(
+        and(
+          eq(schema.paymentAttempts.missionId, missionId),
+          eq(schema.paymentAttempts.serviceKey, 'scrape'),
+          eq(schema.paymentAttempts.status, 'SETTLED')
+        )
+      );
+    if ((scrapeRow[0]?.count ?? 0) >= mission.maxArticles) {
+      return deny('REQUEST_LIMIT_REACHED', 'Maximum article extractions reached');
     }
-    
-    // Validate article domain if required
-    if (options.resourceUrl) {
-      const url = new URL(options.resourceUrl);
-      const hostname = url.hostname;
-      
-      // Check if domain approval is required
-      const domainApproval = await db.query.approvedDomains.findFirst({
-        where: and(
-          eq(schema.approvedDomains.missionId, missionId),
-          eq(schema.approvedDomains.active, true)
-        ),
-      });
-      
-      if (domainApproval) {
-        const approved = await db.query.approvedDomains.findFirst({
-          where: and(
-            eq(schema.approvedDomains.missionId, missionId),
-            eq(schema.approvedDomains.hostname, hostname),
-            eq(schema.approvedDomains.active, true)
-          ),
-        });
-        
-        if (!approved) {
-          return { allowed: false, denialCode: 'ARTICLE_DOMAIN_NOT_APPROVED', message: `Domain ${hostname} not approved` };
-        }
-      }
-    }
-  }
-  
-  // 16. Validate URL safety for scrape requests
-  if (options.resourceUrl && options.serviceKey === 'scrape') {
-    const urlValidation = validateArticleUrl(options.resourceUrl);
-    if (!urlValidation.valid) {
-      return { allowed: false, denialCode: 'UNSAFE_URL', message: urlValidation.reason };
-    }
-  }
-  
-  // All checks passed - create reservation
-  const reservationId = generateId();
-  await reserveBudget(missionId, amountUnits, reservationId);
-  
-  return { 
-    allowed: true, 
-    message: 'Policy checks passed',
-    paymentChallenge: challenge,
-    reservationId,
-  };
-}
 
-/**
- * Validate article URL for SSRF protection
- */
-function validateArticleUrl(urlString: string): { valid: boolean; reason?: string } {
-  try {
-    const url = new URL(urlString);
-    
-    // Only HTTPS
-    if (url.protocol !== 'https:') {
-      return { valid: false, reason: 'Only HTTPS URLs allowed' };
+    if (!options.resourceUrl) {
+      return deny('UNSAFE_URL', 'Scrape request missing article URL');
     }
-    
-    // No credentials in URL
-    if (url.username || url.password) {
-      return { valid: false, reason: 'URL credentials not allowed' };
+
+    // SSRF validation
+    const urlCheck = validateArticleUrl(options.resourceUrl);
+    if (!urlCheck.valid) {
+      return deny('UNSAFE_URL', urlCheck.reason ?? 'Unsafe article URL');
     }
-    
-    // No non-standard ports
-    if (url.port && url.port !== '443') {
-      return { valid: false, reason: 'Non-standard ports not allowed' };
+
+    // Explicit active hostname approval required — no approval means rejection.
+    const hostname = new URL(options.resourceUrl).hostname.toLowerCase();
+    const domainApproval = await db.query.approvedDomains.findFirst({
+      where: and(
+        eq(schema.approvedDomains.missionId, missionId),
+        eq(schema.approvedDomains.hostname, hostname),
+        eq(schema.approvedDomains.active, true)
+      ),
+    });
+    if (!domainApproval) {
+      return deny('ARTICLE_DOMAIN_NOT_APPROVED', `Domain ${hostname} not approved`);
     }
-    
-    // No IP literals (basic check)
-    if (/^\d+\.\d+\.\d+\.\d+$/.test(url.hostname)) {
-      return { valid: false, reason: 'IP literal hostnames not allowed' };
-    }
-    
-    // Block private/reserved ranges (basic)
-    const privateRanges = [
-      /^localhost$/i,
-      /^127\./,
-      /^10\./,
-      /^192\.168\./,
-      /^172\.(1[6-9]|2[0-9]|3[0-1])\./,
-      /^169\.254\./,
-      /^::1$/,
-      /^fc00:/i,
-      /^fe80:/i,
-    ];
-    
-    if (privateRanges.some(r => r.test(url.hostname))) {
-      return { valid: false, reason: 'Private/reserved IP addresses not allowed' };
-    }
-    
-    return { valid: true };
-  } catch {
-    return { valid: false, reason: 'Invalid URL format' };
   }
+
+  return { allowed: true, message: 'Policy checks passed', amountUnits, payTo: requirements.payTo };
 }
 
 // ============================================================================
-// Budget Reservation
+// Budget reservation / settlement (Task 3, Task 6) — atomic + idempotent
 // ============================================================================
 
 /**
- * Atomically reserve budget for a payment
+ * Atomically reserve budget and transition the attempt QUOTED -> RESERVED.
+ * Returns false if the attempt is not in QUOTED state (idempotent) or the
+ * mission lacks budget. Never allows a negative reserved balance.
  */
-async function reserveBudget(missionId: string, amountUnits: number, reservationId: string): Promise<void> {
-  await withTransaction(async (tx) => {
-    // Check and update in single transaction
+async function reserveBudgetAtomic(
+  paymentAttemptId: string,
+  missionId: string,
+  amountUnits: bigint,
+  payTo: string
+): Promise<boolean> {
+  return withTransaction(async (tx) => {
+    const attempt = await tx.query.paymentAttempts.findFirst({
+      where: eq(schema.paymentAttempts.id, paymentAttemptId),
+    });
+    if (!attempt || attempt.status !== 'QUOTED') return false;
+
     const mission = await tx.query.missions.findFirst({
       where: eq(schema.missions.id, missionId),
     });
-    
-    if (!mission) throw new Error('Mission not found');
-    
-    const available = mission.totalBudgetUnits - mission.spentUnits - mission.reservedUnits;
-    if (amountUnits > available) {
-      throw new Error('Insufficient budget for reservation');
-    }
-    
-    await tx.update(schema.missions)
-      .set({ 
-        reservedUnits: mission.reservedUnits + amountUnits,
-      })
+    if (!mission) return false;
+
+    const available =
+      toAtomicBigInt(mission.totalBudgetUnits) -
+      toAtomicBigInt(mission.spentUnits) -
+      toAtomicBigInt(mission.reservedUnits);
+    if (amountUnits > available) return false;
+
+    const amountNumber = Number(amountUnits);
+
+    await tx
+      .update(schema.missions)
+      .set({ reservedUnits: mission.reservedUnits + amountNumber })
       .where(eq(schema.missions.id, missionId));
+
+    // The WHERE status='QUOTED' guard is belt-and-braces: the surrounding
+    // BEGIN IMMEDIATE transaction already serialized this check.
+    await tx
+      .update(schema.paymentAttempts)
+      .set({
+        status: 'RESERVED',
+        amountUnits: amountNumber,
+        payToPublicAddress: payTo,
+        updatedAt: nowISO(),
+      })
+      .where(and(eq(schema.paymentAttempts.id, paymentAttemptId), eq(schema.paymentAttempts.status, 'QUOTED')));
+
+    return true;
   });
 }
 
-/**
- * Confirm settlement - move reserved to spent
- */
+/** Consume a reservation exactly once: RESERVED/SIGNING/SETTLING/UNCERTAIN -> SETTLED. */
 export async function confirmSettlement(
+  paymentAttemptId: string,
   missionId: string,
   amountUnits: number,
-  paymentAttemptId: string
+  transactionHash: string | null,
+  chainEvidence?: { confirmed: boolean; successful: boolean; ledger: number } | null
 ): Promise<void> {
   await withTransaction(async (tx) => {
+    const attempt = await tx.query.paymentAttempts.findFirst({
+      where: eq(schema.paymentAttempts.id, paymentAttemptId),
+    });
+    if (!attempt) return;
+    if (attempt.status === 'SETTLED') return; // idempotent: never double-consume
+
     const mission = await tx.query.missions.findFirst({
       where: eq(schema.missions.id, missionId),
     });
-    
-    if (!mission) throw new Error('Mission not found');
-    
-    await tx.update(schema.missions)
+    if (!mission) return;
+
+    await tx
+      .update(schema.missions)
       .set({
         spentUnits: mission.spentUnits + amountUnits,
-        reservedUnits: mission.reservedUnits - amountUnits,
+        reservedUnits: Math.max(0, mission.reservedUnits - amountUnits),
       })
       .where(eq(schema.missions.id, missionId));
-    
-    await tx.update(schema.paymentAttempts)
+
+    await tx
+      .update(schema.paymentAttempts)
       .set({
         status: 'SETTLED',
+        transactionHash: transactionHash ?? null,
+        chainVerified: chainEvidence ? chainEvidence.confirmed && chainEvidence.successful : null,
+        chainLedger: chainEvidence?.ledger ?? null,
         updatedAt: nowISO(),
       })
       .where(eq(schema.paymentAttempts.id, paymentAttemptId));
@@ -434,85 +451,82 @@ export async function confirmSettlement(
 }
 
 /**
- * Release reservation (payment failed or denied after reservation)
+ * Release a held reservation exactly once (idempotent) and mark the attempt
+ * FAILED. Applies to states that still hold a reservation: RESERVED (pre-sign
+ * failure) and UNCERTAIN (reconciled as conclusively unsuccessful).
  */
 export async function releaseReservation(
-  missionId: string,
-  amountUnits: number,
-  paymentAttemptId: string
+  paymentAttemptId: string,
+  missionId: string
 ): Promise<void> {
   await withTransaction(async (tx) => {
+    const attempt = await tx.query.paymentAttempts.findFirst({
+      where: eq(schema.paymentAttempts.id, paymentAttemptId),
+    });
+    if (!attempt) return;
+    // Only RESERVED or UNCERTAIN hold a reservation; anything else is terminal.
+    if (attempt.status !== 'RESERVED' && attempt.status !== 'UNCERTAIN') return;
+
     const mission = await tx.query.missions.findFirst({
       where: eq(schema.missions.id, missionId),
     });
-    
-    if (!mission) throw new Error('Mission not found');
-    
-    await tx.update(schema.missions)
-      .set({
-        reservedUnits: mission.reservedUnits - amountUnits,
-      })
-      .where(eq(schema.missions.id, missionId));
-    
-    await tx.update(schema.paymentAttempts)
-      .set({
-        status: 'FAILED',
-        updatedAt: nowISO(),
-      })
+    if (mission) {
+      await tx
+        .update(schema.missions)
+        .set({ reservedUnits: Math.max(0, mission.reservedUnits - attempt.amountUnits) })
+        .where(eq(schema.missions.id, missionId));
+    }
+
+    await tx
+      .update(schema.paymentAttempts)
+      .set({ status: 'FAILED', updatedAt: nowISO() })
       .where(eq(schema.paymentAttempts.id, paymentAttemptId));
   });
 }
 
-/**
- * Mark payment as uncertain (timeout, needs reconciliation)
- */
-export async function markUncertain(
-  missionId: string,
-  amountUnits: number,
-  paymentAttemptId: string
+/** Mark uncertain and RETAIN the reservation (outcome unknown, may have spent). */
+export async function markUncertain(paymentAttemptId: string): Promise<void> {
+  await db
+    .update(schema.paymentAttempts)
+    .set({ status: 'UNCERTAIN', updatedAt: nowISO() })
+    .where(eq(schema.paymentAttempts.id, paymentAttemptId));
+}
+
+/** Mark denied (policy rejected before signing). No reservation was made. */
+async function markDenied(
+  paymentAttemptId: string,
+  denialCode: DenialReason,
+  amountUnits: bigint | undefined,
+  payTo: string | undefined
 ): Promise<void> {
-  await withTransaction(async (tx) => {
-    await tx.update(schema.paymentAttempts)
-      .set({
-        status: 'UNCERTAIN',
-        updatedAt: nowISO(),
-      })
-      .where(eq(schema.paymentAttempts.id, paymentAttemptId));
-    // Reservation kept - will be reconciled later
-  });
+  await db
+    .update(schema.paymentAttempts)
+    .set({
+      status: 'DENIED',
+      denialCode,
+      amountUnits: amountUnits != null ? Number(amountUnits) : undefined,
+      payToPublicAddress: payTo ?? undefined,
+      updatedAt: nowISO(),
+    })
+    .where(eq(schema.paymentAttempts.id, paymentAttemptId));
 }
 
 // ============================================================================
-// Guarded Payment Client
+// Guarded payment execution (Tasks 1, 2, 6, 7, 8)
 // ============================================================================
 
-/**
- * Create the x402 payment client with our signer
- * Signer is ONLY created here, never exposed to frontend
- */
-function createPaymentClient() {
-  const signer = createEd25519Signer(config.stellarSecretKey);
-  const scheme = new ExactStellarScheme(signer, {
-    url: config.x402FacilitatorUrl,
-  });
-  
-  return wrapFetchWithPaymentFromConfig(fetch, {
-    scheme,
-    // We'll handle the 402 interception manually
-  });
-}
-
-/**
- * Execute a guarded payment - THE critical function
- * Policy is checked BEFORE any signing occurs
- */
 export async function executeGuardedPayment(
   options: GuardedFetchOptions
 ): Promise<PaymentExecutionResult> {
   const paymentAttemptId = generateId();
-  const reservationId = generateId();
-  
-  // Create initial payment attempt record
+
+  // Per-attempt closure state (Task 8: no shared mutable state across requests)
+  let signed = false; // set by onAfterPaymentCreation (signing succeeded)
+  let reserved = false; // set after a successful reservation
+  let reservedAmount: bigint | undefined;
+  let denial: PolicyCheckResult | undefined;
+
+  // Create the attempt row up-front (QUOTED).
   await db.insert(schema.paymentAttempts).values({
     id: paymentAttemptId,
     missionId: options.missionId,
@@ -522,289 +536,350 @@ export async function executeGuardedPayment(
     httpMethod: options.httpMethod,
     route: options.route,
     resourceUrl: options.resourceUrl,
-    amountUnits: 0, // Will be updated after challenge
+    amountUnits: 0,
     assetContract: await getTestnetUSDCSAC(),
     network: STELLAR_TESTNET_NETWORK,
     scheme: X402_SCHEME_EXACT,
-    payToPublicAddress: '', // Will be updated after challenge
+    payToPublicAddress: '',
     status: 'QUOTED',
     createdAt: nowISO(),
     updatedAt: nowISO(),
   });
-  
-  // Log event
+
   await logEvent({
     missionId: options.missionId,
     paymentAttemptId,
-    eventType: 'PAYMENT_CHALLENGE_RECEIVED',
-    status: 'PENDING',
-    message: `Payment challenge received for ${options.serviceKey} ${options.route}`,
+    eventType: 'PAYMENT_ATTEMPT_CREATED',
+    status: 'QUOTED',
+    message: `Payment attempt created for ${options.serviceKey} ${options.route}`,
   });
-  
-  try {
-    // Step 1: Make initial request to get 402 challenge
-    const url = `${XLM402_PROVIDER_ORIGIN}${options.route}`;
-    const init: RequestInit = {
-      method: options.httpMethod,
-      headers: {
-        'Content-Type': 'application/json',
-        'Accept': 'application/json',
-        ...options.headers,
-      },
-      body: options.body ? JSON.stringify(options.body) : undefined,
-    };
-    
-    const response = await fetch(url, init);
-    
-    // Step 2: If not 402, return response (free endpoint or error)
-    if (response.status !== 402) {
-      if (response.ok) {
-        const data = await response.json();
-        return { success: true, paymentAttemptId, responseData: data };
-      }
-      
-      // Non-402 error
-      await db.update(schema.paymentAttempts)
-        .set({ status: 'FAILED', updatedAt: nowISO() })
-        .where(eq(schema.paymentAttempts.id, paymentAttemptId));
-      
-      return { 
-        success: false, 
-        paymentAttemptId, 
-        error: `HTTP ${response.status}: ${response.statusText}` 
-      };
-    }
-    
-    // Step 3: Parse payment challenge
-    const challenge = await parsePaymentChallenge(response);
-    if (!challenge) {
-      await db.update(schema.paymentAttempts)
-        .set({ status: 'FAILED', denialCode: 'INVALID_PAYMENT_CHALLENGE', updatedAt: nowISO() })
-        .where(eq(schema.paymentAttempts.id, paymentAttemptId));
-      
-      throw new PolicyDeniedError(
-        'INVALID_PAYMENT_CHALLENGE',
-        'Could not parse payment challenge',
-        paymentAttemptId
-      );
-    }
-    
-    // Update payment attempt with challenge details
-    const amountUnits = parseUSDC(challenge.amount);
-    await db.update(schema.paymentAttempts)
-      .set({
-        amountUnits,
-        payToPublicAddress: challenge.payTo,
-        status: 'QUOTED',
-        updatedAt: nowISO(),
-      })
-      .where(eq(schema.paymentAttempts.id, paymentAttemptId));
-    
-    // Step 4: CRITICAL - Check policy BEFORE signing
-    const policyResult = await checkPaymentPolicy(options.missionId, challenge, {
-      serviceKey: options.serviceKey,
-      httpMethod: options.httpMethod,
-      route: options.route,
-      resourceUrl: options.resourceUrl,
-      requestId: options.requestId,
-    });
-    
-    if (!policyResult.allowed) {
-      // DENIED - Signer NEVER invoked
-      await db.update(schema.paymentAttempts)
-        .set({
-          status: 'DENIED',
-          denialCode: policyResult.denialCode,
-          amountUnits,
-          payToPublicAddress: challenge.payTo,
-          updatedAt: nowISO(),
-        })
-        .where(eq(schema.paymentAttempts.id, paymentAttemptId));
-      
+
+  // Build a DEDICATED client for this attempt (Task 8).
+  const signer = createEd25519Signer(config.stellarSecretKey, STELLAR_TESTNET_NETWORK);
+  const scheme = new ExactStellarScheme(signer, {
+    url: config.stellarRpcUrl,
+    horizonUrl: config.stellarHorizonUrl,
+  });
+
+  const client = new x402Client();
+  client.register(STELLAR_TESTNET_NETWORK, scheme);
+  // OrbitGuard enforces its own asset/amount/budget allowlist in evaluatePolicy
+  // (inside onBeforePaymentCreation). The SDK's built-in spendControls run BEFORE
+  // that hook and would reject assets not in its "default assets" table, so we
+  // disable them and let our policy be the sole authority.
+  client.setSpendControls(false);
+
+  // POLICY GATE — runs before the signer. Abort here means NO signing.
+  client.onBeforePaymentCreation(async (ctx) => {
+    const decision = await evaluatePolicy(
+      options.missionId,
+      ctx.selectedRequirements,
+      ctx.paymentRequired as { resource?: { url?: string } } | undefined,
+      options,
+      paymentAttemptId
+    );
+
+    if (!decision.allowed) {
+      denial = decision;
+      await markDenied(paymentAttemptId, decision.denialCode!, decision.amountUnits, decision.payTo);
       await logEvent({
         missionId: options.missionId,
         paymentAttemptId,
         eventType: 'PAYMENT_DENIED',
         status: 'DENIED',
-        message: policyResult.message,
-        metadata: { denialCode: policyResult.denialCode },
+        message: decision.message,
+        metadata: { denialCode: decision.denialCode },
       });
-      
-      throw new PolicyDeniedError(
-        policyResult.denialCode!,
-        policyResult.message,
-        paymentAttemptId
-      );
+      return { abort: true, reason: decision.message };
     }
-    
-    // Step 5: Policy passed - update status and execute payment
-    await db.update(schema.paymentAttempts)
-      .set({ status: 'SIGNING', updatedAt: nowISO() })
-      .where(eq(schema.paymentAttempts.id, paymentAttemptId));
-    
+
+    // Policy passed — reserve budget atomically before allowing signing.
+    const ok = await reserveBudgetAtomic(
+      paymentAttemptId,
+      options.missionId,
+      decision.amountUnits!,
+      decision.payTo!
+    );
+    if (!ok) {
+      denial = { allowed: false, denialCode: 'MISSION_BUDGET_EXHAUSTED', message: 'Reservation failed' };
+      await markDenied(paymentAttemptId, 'MISSION_BUDGET_EXHAUSTED', decision.amountUnits, decision.payTo);
+      await logEvent({
+        missionId: options.missionId,
+        paymentAttemptId,
+        eventType: 'PAYMENT_DENIED',
+        status: 'DENIED',
+        message: 'Budget reservation failed',
+      });
+      return { abort: true, reason: 'Budget reservation failed' };
+    }
+
+    reserved = true;
+    reservedAmount = decision.amountUnits;
     await logEvent({
       missionId: options.missionId,
       paymentAttemptId,
-      eventType: 'PAYMENT_SIGNING',
-      status: 'SIGNING',
-      message: 'Policy approved, signing payment',
+      eventType: 'BUDGET_RESERVED',
+      status: 'RESERVED',
+      message: `Reserved ${formatAtomicUSDC(decision.amountUnits!)} USDC`,
     });
-    
-    // Step 6: Execute the actual payment using x402 client
-    // The x402 client will sign and retry the request
-    const paymentClient = createPaymentClient();
-    
-    // We need to manually handle the 402 flow since we already have the challenge
-    // Use the x402 client's internal logic to sign and retry
-    const paidResponse = await retryWithPayment(url, init, challenge, paymentAttemptId);
-    
-    // Step 7: Process settlement response
-    const settlementHeader = paidResponse.headers.get('X-PAYMENT-RESPONSE') || 
-                            paidResponse.headers.get('PAYMENT-RESPONSE') ||
-                            paidResponse.headers.get('x-payment-response');
-    
-    let transactionHash: string | undefined;
-    let chainVerified = false;
-    let chainLedger: number | null = null;
-    
+    // Returning undefined proceeds to payment payload creation (signing).
+  });
+
+  // RECORD signing success so we can distinguish pre/post-sign failures.
+  client.onAfterPaymentCreation(async () => {
+    signed = true;
+    await db
+      .update(schema.paymentAttempts)
+      .set({ status: 'SIGNING', updatedAt: nowISO() })
+      .where(eq(schema.paymentAttempts.id, paymentAttemptId));
+    await logEvent({
+      missionId: options.missionId,
+      paymentAttemptId,
+      eventType: 'PAYMENT_SIGNED',
+      status: 'SIGNING',
+      message: 'Payment payload created (signer invoked)',
+    });
+  });
+
+  const paidFetch = wrapFetchWithPayment(fetch, client);
+  const url = `${XLM402_PROVIDER_ORIGIN}${options.route}`;
+  const init: RequestInit = {
+    method: options.httpMethod,
+    headers: {
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+      ...(options.headers as Record<string, string> | undefined),
+    },
+    body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
+    redirect: 'error', // reject redirects during paid requests (Task 5)
+  };
+
+  try {
+    const response = await paidFetch(url, init);
+
+    // ---- Settlement verification (Task 6, Task 7) ----
+    const settlementHeader =
+      response.headers.get('PAYMENT-RESPONSE') || // v2
+      response.headers.get('X-PAYMENT-RESPONSE'); // v1 (legacy)
+
+    let settle: SettleResponse | null = null;
     if (settlementHeader) {
       try {
-        // Parse settlement response to extract transaction hash
-        const settlement = JSON.parse(settlementHeader);
-        transactionHash = settlement.transaction_hash || settlement.tx_hash;
-        
-        if (transactionHash) {
-          // Verify on chain
-          const { lookupTransaction } = await import('../stellar');
-          const evidence = await lookupTransaction(transactionHash);
-          if (evidence) {
-            chainVerified = evidence.confirmed && evidence.successful;
-            chainLedger = evidence.ledger;
-          }
-        }
+        settle = decodePaymentResponseHeader(settlementHeader);
       } catch {
-        // Settlement header parsing failed - not critical
+        settle = null;
       }
     }
-    
-    // Step 8: Update records
-    await confirmSettlement(options.missionId, amountUnits, paymentAttemptId);
-    
-    await db.update(schema.paymentAttempts)
-      .set({
-        status: 'SETTLED',
-        paymentResponseHeader: settlementHeader,
-        transactionHash: transactionHash || null,
-        chainVerified,
-        chainLedger,
-        providerResponseDigest: JSON.stringify({
-          status: paidResponse.status,
-          ok: paidResponse.ok,
-        }).slice(0, 500),
-        updatedAt: nowISO(),
-      })
-      .where(eq(schema.paymentAttempts.id, paymentAttemptId));
-    
+
+    const verifiedSuccess =
+      response.ok &&
+      settle !== null &&
+      settle.success === true &&
+      typeof settle.transaction === 'string' &&
+      settle.transaction.length > 0;
+
+    if (!verifiedSuccess) {
+      // Explicit unsuccessful settlement from the facilitator is conclusive:
+      // funds were not spent. Release the reservation and mark FAILED.
+      const explicitFailure =
+        settle !== null && settle.success === false && !!settle.errorReason;
+
+      if (explicitFailure && !signed) {
+        await releaseReservation(paymentAttemptId, options.missionId);
+        await db
+          .update(schema.paymentAttempts)
+          .set({
+            status: 'FAILED',
+            paymentResponseHeader: settlementHeader ?? undefined,
+            providerResponseDigest: safeDigest(settle),
+            updatedAt: nowISO(),
+          })
+          .where(eq(schema.paymentAttempts.id, paymentAttemptId));
+        await logEvent({
+          missionId: options.missionId,
+          paymentAttemptId,
+          eventType: 'PAYMENT_FAILED',
+          status: 'FAILED',
+          message: `Settlement failed: ${settle?.errorReason ?? 'unknown'}`,
+        });
+        return {
+          success: false,
+          paymentAttemptId,
+          error: `Settlement failed: ${settle?.errorReason ?? 'unknown'}`,
+        };
+      }
+
+      // No signing and no settlement header: the paid request never carried a
+      // payment (e.g. provider returned a non-402 error or a free response).
+      // No funds could have moved -> conclusive FAILED, release the reservation.
+      if (!signed && !settlementHeader) {
+        await releaseReservation(paymentAttemptId, options.missionId);
+        await db
+          .update(schema.paymentAttempts)
+          .set({ status: 'FAILED', updatedAt: nowISO() })
+          .where(eq(schema.paymentAttempts.id, paymentAttemptId));
+        await logEvent({
+          missionId: options.missionId,
+          paymentAttemptId,
+          eventType: 'PAYMENT_FAILED',
+          status: 'FAILED',
+          message: `Provider responded without a payment challenge (HTTP ${response.status})`,
+        });
+        return {
+          success: false,
+          paymentAttemptId,
+          error: `Provider responded without a payment challenge (HTTP ${response.status})`,
+        };
+      }
+
+      // Otherwise the outcome is ambiguous (or signed but unconfirmed):
+      // retain the reservation and mark UNCERTAIN. Do NOT auto-retry.
+      await markUncertain(paymentAttemptId);
+      await db
+        .update(schema.paymentAttempts)
+        .set({
+          paymentResponseHeader: settlementHeader ?? undefined,
+          providerResponseDigest: safeDigest(settle),
+          updatedAt: nowISO(),
+        })
+        .where(eq(schema.paymentAttempts.id, paymentAttemptId));
+      await logEvent({
+        missionId: options.missionId,
+        paymentAttemptId,
+        eventType: 'PAYMENT_UNCERTAIN',
+        status: 'UNCERTAIN',
+        message: signed
+          ? 'Payment signed but settlement could not be verified; reservation retained'
+          : 'Payment outcome uncertain; reservation retained',
+      });
+      throw new PaymentStatusUncertainError(
+        'Payment outcome could not be verified',
+        paymentAttemptId
+      );
+    }
+
+    // On-chain confirmation of the settlement transaction.
+    const evidence = await lookupTransaction(settle!.transaction!);
+    const chainConfirmed = !!evidence && evidence.confirmed && evidence.successful;
+
+    if (!chainConfirmed) {
+      // Signed + facilitator says success, but chain lookup did not confirm.
+      // Treat as uncertain and retain the reservation rather than falsely
+      // recording a settled payment.
+      await markUncertain(paymentAttemptId);
+      await db
+        .update(schema.paymentAttempts)
+        .set({
+          transactionHash: settle!.transaction,
+          paymentResponseHeader: settlementHeader ?? undefined,
+          updatedAt: nowISO(),
+        })
+        .where(eq(schema.paymentAttempts.id, paymentAttemptId));
+      await logEvent({
+        missionId: options.missionId,
+        paymentAttemptId,
+        eventType: 'PAYMENT_UNCERTAIN',
+        status: 'UNCERTAIN',
+        message: 'Settlement reported success but on-chain confirmation pending; reservation retained',
+        metadata: { transactionHash: settle!.transaction },
+      });
+      throw new PaymentStatusUncertainError(
+        'Settlement not confirmed on-chain',
+        paymentAttemptId
+      );
+    }
+
+    // Conclusive success: consume the reservation exactly once.
+    await confirmSettlement(
+      paymentAttemptId,
+      options.missionId,
+      Number(reservedAmount ?? 0n),
+      settle!.transaction!,
+      { confirmed: evidence!.confirmed, successful: evidence!.successful, ledger: evidence!.ledger }
+    );
+
     await logEvent({
       missionId: options.missionId,
       paymentAttemptId,
       eventType: 'PAYMENT_SETTLED',
       status: 'SETTLED',
-      message: `Payment settled: ${formatUSDC(amountUnits)} USDC`,
-      metadata: { 
-        transactionHash, 
-        chainVerified, 
-        chainLedger,
-        settlementHeader: settlementHeader?.slice(0, 200),
-      },
+      message: `Payment settled: ${formatAtomicUSDC(reservedAmount ?? 0n)} USDC`,
+      metadata: { transactionHash: settle!.transaction },
     });
-    
-    // Step 9: Return response data
-    const responseData = await paidResponse.json().catch(() => null);
-    
+
+    const responseData = await response.json().catch(() => null);
+
     return {
       success: true,
       paymentAttemptId,
       responseData,
-      settlementHeader,
-      transactionHash,
+      settlementHeader: settlementHeader ?? undefined,
+      transactionHash: settle!.transaction,
     };
-    
   } catch (error) {
-    if (error instanceof PolicyDeniedError) {
-      throw error; // Re-throw policy denials
+    // Policy abort: the hook already recorded DENIED. Re-throw typed.
+    if (denial) {
+      throw new PolicyDeniedError(denial.denialCode!, denial.message, paymentAttemptId);
     }
-    
-    // Network error, timeout, or other failure
-    await db.update(schema.paymentAttempts)
-      .set({ status: 'UNCERTAIN', updatedAt: nowISO() })
-      .where(eq(schema.paymentAttempts.id, paymentAttemptId));
-    
+
+    // SDK wraps hook-abort and signing errors; detect our own denial marker first.
+    if (error instanceof PaymentStatusUncertainError) {
+      throw error;
+    }
+
+    // If we never signed and never reserved, this is a pre-sign failure:
+    // no funds could have moved. Mark FAILED (release if somehow reserved).
+    if (!signed) {
+      if (reserved) {
+        await releaseReservation(paymentAttemptId, options.missionId);
+      }
+      await db
+        .update(schema.paymentAttempts)
+        .set({ status: 'FAILED', updatedAt: nowISO() })
+        .where(eq(schema.paymentAttempts.id, paymentAttemptId));
+      await logEvent({
+        missionId: options.missionId,
+        paymentAttemptId,
+        eventType: 'PAYMENT_FAILED',
+        status: 'FAILED',
+        message: `Payment failed before signing: ${error instanceof Error ? error.message : 'unknown'}`,
+      });
+      throw error;
+    }
+
+    // Signed but the transport failed ambiguously: retain reservation, UNCERTAIN.
+    await markUncertain(paymentAttemptId);
     await logEvent({
       missionId: options.missionId,
       paymentAttemptId,
       eventType: 'PAYMENT_UNCERTAIN',
       status: 'UNCERTAIN',
-      message: `Payment outcome uncertain: ${error instanceof Error ? error.message : 'Unknown error'}`,
+      message: `Payment outcome uncertain after signing: ${error instanceof Error ? error.message : 'unknown'}`,
     });
-    
     throw new PaymentStatusUncertainError(
-      `Payment failed: ${error instanceof Error ? error.message : 'Unknown error'}`,
-      paymentAttemptId,
-      reservationId
+      `Payment failed after signing: ${error instanceof Error ? error.message : 'unknown'}`,
+      paymentAttemptId
     );
   }
 }
 
-/**
- * Retry request with x402 payment authorization
- */
-async function retryWithPayment(
-  url: string,
-  init: RequestInit,
-  challenge: PaymentChallenge,
-  paymentAttemptId: string
-): Promise<Response> {
-  // Create the x402 authorization header manually
-  // The @x402/stellar client does this internally, but we need to use it
-  const { createEd25519Signer, ExactStellarScheme } = await import('@x402/stellar/exact/client');
-  
-  const signer = createEd25519Signer(config.stellarSecretKey);
-  const scheme = new ExactStellarScheme(signer, {
-    url: config.x402FacilitatorUrl,
-  });
-  
-  // Build payment payload
-  const paymentPayload = await scheme.createPaymentPayload(challenge);
-  
-  // Retry with payment header
-  const paidResponse = await fetch(url, {
-    ...init,
-    headers: {
-      ...init.headers,
-      'X-PAYMENT': paymentPayload,
-    },
-  });
-  
-  // Update status to settling
-  await db.update(schema.paymentAttempts)
-    .set({ status: 'SETTLING', updatedAt: nowISO() })
-    .where(eq(schema.paymentAttempts.id, paymentAttemptId));
-  
-  await logEvent({
-    missionId: init.headers ? '' : '', // missionId not available here, will be logged by caller
-    paymentAttemptId,
-    eventType: 'PAYMENT_SUBMITTED',
-    status: 'SETTLING',
-    message: 'Payment submitted to facilitator',
-  });
-  
-  return paidResponse;
-}
+// ============================================================================
+// Helpers
+// ============================================================================
 
-// ============================================================================
-// Event Logging
-// ============================================================================
+function safeDigest(settle: SettleResponse | null): string | undefined {
+  if (!settle) return undefined;
+  try {
+    return JSON.stringify({
+      success: settle.success,
+      network: settle.network,
+      errorReason: settle.errorReason,
+      hasTransaction: !!settle.transaction,
+    }).slice(0, 500);
+  } catch {
+    return undefined;
+  }
+}
 
 interface LogEventOptions {
   missionId: string;
@@ -829,3 +904,8 @@ async function logEvent(options: LogEventOptions): Promise<void> {
     createdAt: nowISO(),
   });
 }
+
+// Exported for direct unit testing of the policy decision (no SDK/network).
+export { evaluatePolicy };
+// Backwards-compatible alias retained for any external importer.
+export { evaluatePolicy as checkPaymentPolicyInternal };

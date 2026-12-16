@@ -8,12 +8,11 @@
 
 import { db, generateId, nowISO } from '../../db';
 import * as schema from '../../db/schema';
-import { eq, and, desc } from 'drizzle-orm';
+import { eq, and } from 'drizzle-orm';
 import { xlm402Provider } from '../xlm402';
-import { executeGuardedPayment, PolicyDeniedError } from '../x402';
-import { createMissionPolicy, approveDomain, getMissionBudget } from '../policy';
-import { NewsHeadline, ArticleCandidate, ScrapedArticle, NewsCategory, AgentMode, MissionStatus } from '@orbitguard/shared';
-import { formatUSDC, parseUSDC } from '@orbitguard/shared';
+import { PolicyDeniedError } from '../x402';
+import type { NewsHeadline, ScrapedArticle, NewsCategory, MissionStatus } from '@orbitguard/shared';
+
 
 // ============================================================================
 // Types
@@ -471,9 +470,6 @@ function buildReportMarkdown(
 // Event Logging (import from x402 service)
 // ============================================================================
 
-import { db as dbInstance } from '../../db';
-import * as schema from '../../db/schema';
-
 async function logEvent(
   missionId: string,
   runId: string | null,
@@ -482,7 +478,7 @@ async function logEvent(
   message: string,
   metadata?: Record<string, unknown>
 ): Promise<void> {
-  await dbInstance.insert(schema.runEvents).values({
+  await db.insert(schema.runEvents).values({
     id: generateId(),
     missionId,
     runId,

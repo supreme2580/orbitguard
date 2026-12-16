@@ -123,10 +123,11 @@ async function registerPlugins() {
 app.setErrorHandler(async (error, request, reply) => {
   request.log.error(error);
   
-  // Zod validation errors
+  // Zod validation errors (FastifyError does not type .errors; ZodError has it)
   if (error.name === 'ZodError') {
+    const zodErrors = (error as { errors?: unknown }).errors;
     return reply.code(400).send({
-      error: { code: 'VALIDATION_ERROR', message: 'Invalid request data', recoverable: true, details: error.errors },
+      error: { code: 'VALIDATION_ERROR', message: 'Invalid request data', recoverable: true, details: zodErrors },
     });
   }
   

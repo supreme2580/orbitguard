@@ -8,13 +8,13 @@
 import { config as loadDotenv } from 'dotenv';
 import { existsSync } from 'fs';
 import { resolve } from 'path';
-import { fileURLToPath } from 'url';
 import { z } from 'zod';
 import { STELLAR_TESTNET_NETWORK, validateStellarTestnetOnly } from '@orbitguard/shared';
 
 // pnpm --filter runs scripts with apps/api as cwd, so load the workspace-root
 // .env explicitly (falls back to cwd via dotenv when the root file is absent).
-const configDir = resolve(fileURLToPath(import.meta.url), '..', '..');
+// (__filename is provided by the CJS runtime: tsx, tsc output, and vitest.)
+const configDir = resolve(__filename, '..', '..');
 const workspaceRoot = resolve(configDir, '..', '..', '..');
 const rootEnvPath = resolve(workspaceRoot, '.env');
 if (existsSync(rootEnvPath)) {

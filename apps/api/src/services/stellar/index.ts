@@ -5,10 +5,9 @@
  * Uses @stellar/stellar-sdk for all on-chain interactions.
  */
 
-import { Keypair, Horizon, rpc, Networks, xdr } from '@stellar/stellar-sdk';
+import { Keypair, Horizon, Networks, TransactionBuilder, Operation, Asset } from '@stellar/stellar-sdk';
 import { config } from '../../config';
-import { formatUSDC, parseUSDC, USDC_DECIMALS, StellarAddressSchema, StellarTxHashSchema } from '@orbitguard/shared';
-import { z } from 'zod';
+import { formatUSDC, parseUSDC, StellarAddressSchema, StellarTxHashSchema } from '@orbitguard/shared';
 
 // Testnet USDC Classic Issuer (for trustline)
 export const TESTNET_USDC_ISSUER = 'GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5';
@@ -24,7 +23,7 @@ export async function getTestnetUSDCSAC(): Promise<string> {
     const { USDC_TESTNET_ADDRESS } = await import('@x402/stellar');
     TESTNET_USDC_SAC_ADDRESS = USDC_TESTNET_ADDRESS;
     return USDC_TESTNET_ADDRESS;
-  } catch (error) {
+  } catch {
     console.warn('Could not import USDC_TESTNET_ADDRESS from @x402/stellar, using fallback');
     // Fallback to known testnet SAC address
     TESTNET_USDC_SAC_ADDRESS = 'CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA';
@@ -32,9 +31,8 @@ export async function getTestnetUSDCSAC(): Promise<string> {
   }
 }
 
-// Initialize Horizon and RPC clients
+// Initialize Horizon client (RPC is used by the x402 scheme, not here)
 const horizon = new Horizon.Server(config.stellarHorizonUrl);
-const rpcServer = new rpc.Server(config.stellarRpcUrl, { allowHttp: false });
 
 // ============================================================================
 // Account Management
@@ -56,7 +54,7 @@ export function generateTestnetKeypair(): { publicKey: string; secretKey: string
   const keypair = Keypair.random();
   return {
     publicKey: keypair.publicKey(),
-    secretKey: keypair.secretKey(),
+    secretKey: keypair.secret(),
   };
 }
 
@@ -80,13 +78,13 @@ export async function addUSDCTrustline(secretKey: string): Promise<string> {
   const keypair = Keypair.fromSecret(secretKey);
   const account = await horizon.loadAccount(keypair.publicKey());
   
-  const transaction = new rpc.TransactionBuilder(account, {
+  const transaction = new TransactionBuilder(account, {
     fee: '100000',
     networkPassphrase: Networks.TESTNET,
   })
     .addOperation(
-      rpc.Operation.changeTrust({
-        asset: new rpc.Asset('USDC', TESTNET_USDC_ISSUER, 'credit_alphanum4'),
+      Operation.changeTrust({
+        asset: new Asset('USDC', TESTNET_USDC_ISSUER),
         source: keypair.publicKey(),
       })
     )
@@ -106,8 +104,9 @@ export async function hasUSDCTrustline(publicKey: string): Promise<boolean> {
   try {
     const account = await horizon.loadAccount(publicKey);
     return account.balances.some(
-      b => b.asset_type !== 'native' && 
-           b.asset_code === 'USDC' && 
+      // Narrow to credit assets: only BalanceLineAsset carries asset_code/asset_issuer.
+      b => 'asset_code' in b &&
+           b.asset_code === 'USDC' &&
            b.asset_issuer === TESTNET_USDC_ISSUER
     );
   } catch {
@@ -122,8 +121,9 @@ export async function getUSDCBalance(publicKey: string): Promise<{ formatted: st
   try {
     const account = await horizon.loadAccount(publicKey);
     const usdcBalance = account.balances.find(
-      b => b.asset_type !== 'native' && 
-           b.asset_code === 'USDC' && 
+      // Narrow to credit assets: only BalanceLineAsset carries asset_code/asset_issuer.
+      b => 'asset_code' in b &&
+           b.asset_code === 'USDC' &&
            b.asset_issuer === TESTNET_USDC_ISSUER
     );
     
@@ -196,18 +196,20 @@ export async function lookupTransaction(hash: string): Promise<TransactionEviden
     const tx = await horizon.transactions().transaction(hash).call();
     
     const successful = tx.successful === true;
-    const ledger = tx.ledger;
+    // NOTE: in stellar-sdk v14 the numeric ledger is `ledger_attr` on the
+    // transaction record (`ledger` is a related-resource fetch function).
+    const ledger = tx.ledger_attr;
     
     return {
       hash,
       ledger,
       confirmed: true,
       successful,
-      feeCharged: tx.fee_charged || '0',
+      feeCharged: String(tx.fee_charged ?? '0'),
       explorerUrl: `https://stellar.expert/explorer/testnet/tx/${hash}`,
       rawEnvelopeXdr: tx.envelope_xdr,
     };
-  } catch (error) {
+  } catch {
     // Transaction not found or other error
     return null;
   }

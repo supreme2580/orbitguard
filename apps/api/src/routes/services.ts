@@ -2,18 +2,15 @@
  * Services Routes
  */
 
-import { FastifyInstance } from 'fastify';
-import { z } from 'zod';
+import type { FastifyInstance } from 'fastify';
 import { xlm402Provider } from '../services/xlm402';
 import { getQuotedPrice } from '../services/xlm402';
-import { NewsCategory } from '@orbitguard/shared';
+import type { NewsCategory } from '@orbitguard/shared';
 
 export async function servicesRoutes(app: FastifyInstance) {
   // Get approved services
   app.get('/api/services', async () => {
     const health = await xlm402Provider.checkHealth();
-    const catalog = await xlm402Provider.getCatalog();
-    const testnetServices = catalog.filter(s => s.testnet === true && s.network === 'stellar:testnet');
     
     // Get quoted prices
     const newsPrice = await getQuotedPrice('news');

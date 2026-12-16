@@ -2,7 +2,8 @@ import { useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { ArrowLeft, Loader2, AlertCircle, CheckCircle, Info } from 'lucide-react';
 import { missionsApi } from '../lib/api';
-import { formatUSDC, parseUSDC, NEWS_CATEGORIES, ServiceKey, NewsCategory } from '@orbitguard/shared';
+import type { ServiceKey, NewsCategory } from '@orbitguard/shared';
+import { formatUSDC, parseUSDC, NEWS_CATEGORIES } from '@orbitguard/shared';
 import { useWalletStore } from '../hooks/useWalletStore';
 
 const DEFAULT_VALUES = {

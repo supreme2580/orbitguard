@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react';
 import { AlertCircle, Hash, ChevronLeft, ChevronRight } from 'lucide-react';
 import { activityApi } from '../lib/api';
-import { formatRelativeTime, PaymentStatus } from '@orbitguard/shared';
+import type { PaymentStatus } from '@orbitguard/shared';
+import { formatRelativeTime } from '@orbitguard/shared';
 
 const paymentStatusConfig: Record<PaymentStatus, { label: string; color: string }> = {
   QUOTED: { label: 'Quoted', color: 'badge-neutral' },
