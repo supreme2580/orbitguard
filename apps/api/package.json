@@ -19,7 +19,7 @@
   },
   "dependencies": {
     "@orbitguard/shared": "workspace:*",
-    "@stellar/stellar-sdk": "^14.0.0",
+    "@stellar/stellar-sdk": "^17.5.0",
     "@x402/fetch": "^2.34.0",
     "@x402/stellar": "^2.34.0",
     "better-sqlite3": "^13.2.0",
