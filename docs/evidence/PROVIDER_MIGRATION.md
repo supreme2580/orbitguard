@@ -24,14 +24,16 @@ Cloudflare reported the incident at:
 | Cloudflare Ray ID | `a6af2d0098cbedf4` |
 
 The original screenshot of that Cloudflare error page is preserved **byte-for-byte** at
-[`xlm402-cloudflare-522.png`](./xlm402-cloudflare-522.png). It was captured by the project owner
+[`xlm402-cloudflare-522.jpg`](./xlm402-cloudflare-522.jpg). It was captured by the project owner
 and copied into this repository without alteration: original pixels, timestamp and Ray ID intact,
 no cropping, no re-encoding.
 
 > **Provenance note:** the owner's original attachment was named `image.png` but its bytes are
 > JPEG-encoded (a common capture/save artifact). The file is stored here exactly as received —
-> the original bytes under the requested `.png` filename — so the evidence is unaltered. Viewers
-> that sniff content (browsers, most image tools) render it correctly.
+> original bytes, original pixels, timestamp and Ray ID intact, no cropping, no re-encoding — and
+> carries the `.jpg` extension that matches its actual encoding. SHA-256 of the stored bytes:
+> `f4c8cb661b71274a0b94603064a7d4d7c0fc9014fe44acf367b11b3354001e30`, identical to the attachment
+> as received. Viewers that sniff content (browsers, most image tools) render it correctly.
 
 This screenshot is historical evidence of the outage **at that time**. It is not a claim that
 XLM402 remained down for the entire hackathon, and nothing in this repository attributes further

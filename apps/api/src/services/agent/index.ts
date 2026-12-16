@@ -191,6 +191,7 @@ export async function executeMission(missionId: string): Promise<AgentRunResult>
           serviceKey: svc.serviceKey,
           httpMethod: req.httpMethod,
           resourceUrl: req.resourceUrl,
+          resourceType: svc.resourceType === 'mcp' ? 'mcp' : 'http',
           body: req.body,
         });
       } catch (error) {
@@ -364,11 +365,20 @@ async function failMission(missionId: string, runId: string, reason: string): Pr
 async function generateProcurementReport(
   missionId: string,
   runId: string,
-  mission: { id: string; name: string; goal: string; totalBudgetUnits: number; spentUnits: number; reservedUnits: number },
+  mission: { id: string; name: string; goal: string },
   purchased: PurchasedResource[]
 ): Promise<string> {
   const reportId = generateId();
   const createdAt = nowISO();
+
+  // Reload budget figures: settlements committed AFTER this run loaded the
+  // mission row, so the caller's copy would show stale spent/reserved values.
+  const freshMission = await db.query.missions.findFirst({
+    where: eq(schema.missions.id, missionId),
+  });
+  const totalBudgetUnits = freshMission?.totalBudgetUnits ?? 0;
+  const spentUnits = freshMission?.spentUnits ?? 0;
+  const reservedUnits = freshMission?.reservedUnits ?? 0;
 
   const sources = purchased.map((p, i) => {
     let domain = 'unknown';
@@ -428,14 +438,13 @@ async function generateProcurementReport(
     );
   });
 
-  const available =
-    mission.totalBudgetUnits - mission.spentUnits - mission.reservedUnits;
+  const available = totalBudgetUnits - spentUnits - reservedUnits;
   lines.push('');
   lines.push('## Budget');
   lines.push('');
-  lines.push(`- Total budget: ${formatUSDC(mission.totalBudgetUnits)} USDC`);
-  lines.push(`- Spent: ${formatUSDC(mission.spentUnits)} USDC`);
-  lines.push(`- Reserved (unconsumed): ${formatUSDC(mission.reservedUnits)} USDC`);
+  lines.push(`- Total budget: ${formatUSDC(totalBudgetUnits)} USDC`);
+  lines.push(`- Spent: ${formatUSDC(spentUnits)} USDC`);
+  lines.push(`- Reserved (unconsumed): ${formatUSDC(reservedUnits)} USDC`);
   lines.push(`- Remaining: ${formatUSDC(available)} USDC`);
   lines.push('');
 

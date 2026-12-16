@@ -70,7 +70,7 @@
 
 ### Day 4: Rail402 migration + live Testnet demonstration ✅
 - [x] **Provider migration XLM402 → Rail402** (XLM402 returned Cloudflare 522 during development;
-  original screenshot preserved at `docs/evidence/xlm402-cloudflare-522.png`, history in
+  original screenshot preserved at `docs/evidence/xlm402-cloudflare-522.jpg`, history in
   `docs/evidence/PROVIDER_MIGRATION.md`). Provider-agnostic marketplace layer added:
   `apps/api/src/services/providers/` (interface) + `rail402/` (client, schemas, discovery
   normalization). The payment engine imports no provider name.
@@ -90,14 +90,36 @@
 - [x] **Testnet identity rotation** (`pnpm rotate:testnet`): the key exposed in early git history is
   retired; new payer `GCUD33K2KNFI65MUZRE3GBSQ4J6TRTMOXYFAMDXMOZIDL72FM3ZOVMKE` funded via
   Friendbot + trustline + XLM→USDC swap.
-- [x] **Live Testnet purchases settled and verified** (Rail402 demo seller weather, 0.001 USDC each):
-  ledgers 6285375 / 6285401 / 6285405; payer balance moved by exactly the purchased amounts.
+- [x] **Live Testnet purchases settled and verified** (Rail402 demo seller, 0.001 USDC each;
+  see Day 5 for the MCP-tool settlement): ledgers 6285375 / 6285401 / 6285405 / 6286706 / 6286707;
+  payer balance moved by exactly the purchased amounts (230.7608648 → 230.7548648 USDC).
 - [x] **Budget enforcement proven live:** second purchase on a budget-exhausted mission DENIED with
   `MISSION_BUDGET_EXHAUSTED` before signing (zero signer invocations; ledger entry, no tx hash).
 - [x] Frontend: live Bazaar services page (search, trust badges, details), mission creation with
   Bazaar selection + per-service params, approval screen with plan + settled-listing gate, generic
   procurement workflow view, 8 distinct payment-state visuals.
 - [x] Test suite grown to **85 tests** (API 66 incl. 24 Rail402 discovery tests, shared 15, web 4).
+
+### Day 5: Submission polish — live MCP purchase, honest balances, evidence rename ✅
+- [x] **Genuine live MCP purchase** recorded: Rail402 demo seller's `air_quality` tool over the
+  streamable-http transport. Implemented the **official x402 MCP binding**: in-band challenge in
+  the tool result, payment in `params._meta["x402/payment"]`, settlement in the result's
+  `_meta["x402/payment-response"]` (the HTTP `PAYMENT-SIGNATURE` header is not read by MCP
+  sellers — verified empirically before implementing). Settlement `bff4ff0d…` (ledger 6286707)
+  and weather `46524e87…` (ledger 6286706) both verified on Horizon; payer balance moved by
+  exactly the purchased amounts.
+- [x] Lagos City Intelligence Brief now integrates **both** purchased results (weather + air
+  quality) with itemized receipts; report budget figures reload post-settlement (were stale).
+- [x] **Wallet honesty:** Horizon read failures now surface as `Unavailable` (nullable balances +
+  `balancesAvailable`), never as `0.00`; needs-funding/needs-USDC claims are suppressed when the
+  balance is unknown. Covered by a new store test.
+- [x] Evidence screenshot renamed `.png` → `.jpg` to match its actual JPEG encoding; bytes
+  unchanged (SHA-256 `f4c8cb66…`); every doc reference updated.
+- [x] Activity ledger: distinct badges for run-event statuses (Success/Pending/Denied/Error/
+  Failed/Uncertain) instead of falling back to the "Quoted" payment badge; missing filters added.
+- [x] `docs/DEMO_SCRIPT.md`: judge-facing walkthrough with recorded live hashes and an explicit
+  mocked-vs-live table.
+- [x] Test suite grown to **88 tests** (API 68, shared 15, web 5); `pnpm check` exit 0.
 
 ## Commands Run
 ```bash
@@ -106,36 +128,35 @@ pnpm db:push
 pnpm check        # lint + typecheck + test + build → EXIT 0
 pnpm --filter @orbitguard/api dev   # API on :4000
 pnpm rotate:testnet                 # fresh testnet identity (old exposed key retired)
-node /tmp/orbitguard-demo.mjs       # live demo driver (missions A + B against Rail402)
+# live demo walkthrough (missions against Rail402): docs/DEMO_SCRIPT.md
 ```
 
 ## Test Results
-- **Unit/integration tests:** 85/85 passing (API 66, shared 15, web 4), fully mocked ✅
+- **Unit/integration tests:** 88/88 passing (API 68, shared 15, web 5), fully mocked ✅
 - **Lint:** 0 errors all packages ✅
 - **Typecheck:** 0 errors all packages ✅
 - **Build:** API (tsc) + web (tsc + vite) ✅
 - **Signer-gate proof:** over-budget / unapproved-recipient / wrong-network / wrong-asset /
   wrong-scheme / spoofed-origin / settled-trust → `PolicyDeniedError`, signer invoked 0 times ✅
+- **In-band MCP gate:** in-band challenge allowed → signed+settled; over-budget in-band → denied,
+  signer invoked 0 times (simulated fixtures) ✅
 - **Concurrency:** two simultaneous purchases → exactly one reserves; reserved balance never
   exceeds budget ✅
-- **Live Testnet:** 3 settled purchases verified on-chain + 1 pre-sign denial ✅
+- **Live Testnet:** 5 settled purchases verified on-chain (incl. 1 MCP-tool purchase) + 1 pre-sign
+  denial ✅
 
 ## Known Problems
-1. **Horizon transient errors** surface as `0.00` in the wallet-status read until the next refresh.
-   Spending decisions never depend on that read (mission budgets govern); cosmetic only.
-2. **MCP purchases** (JSON-RPC `tools/call` through the guarded path) are implemented and covered
-   by mocked tests, but the recorded live demo purchased over HTTP (weather). Live MCP settlement
-   remains to be recorded when time allows.
-3. **Hosted Bazaar is multi-network by design upstream** (`stellar:pubnet` listings exist); the
+1. **Horizon transient errors** now surface as `Unavailable` in wallet UI (balances nullable);
+   spending decisions never depend on that read (mission budgets govern).
+2. **Hosted Bazaar is multi-network by design upstream** (`stellar:pubnet` listings exist); the
    OrbitGuard adapter filters to `stellar:testnet` and policy rejects any other network pre-sign.
-4. **Schema DDL is duplicated** in `src/db/schema.ts`, `src/test/setup.ts` and `src/db/push.ts`.
+3. **Schema DDL is duplicated** in `src/db/schema.ts`, `src/test/setup.ts` and `src/db/push.ts`.
    All three were kept in sync during the migration; generating push/test DDL from the Drizzle
    schema would remove the hazard (future work, not MVP-blocking).
 
 ## Next Actions
-1. Record a live MCP-tool purchase (air_quality) once the session semantics are confirmed.
-2. Playwright e2e for the approval → execution → audit-trail flow.
-3. Demo video + final README polish.
+1. Playwright e2e for the approval → execution → audit-trail flow.
+2. Demo video.
 
 ## Evidence of Hackathon Work
 All code written during the hackathon period. Commit history shows progressive implementation.

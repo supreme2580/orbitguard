@@ -10,7 +10,7 @@ and returns a cited deliverable with an itemized, on-chain-verifiable payment tr
 
 > **Stellar Hacks — Full Orbit 2026.** Testnet only. No real funds, ever.
 
-![XLM402 Cloudflare 522 error during development](docs/evidence/xlm402-cloudflare-522.png)
+![XLM402 Cloudflare 522 error during development](docs/evidence/xlm402-cloudflare-522.jpg)
 
 *Original evidence (Ray ID `a6af2d0098cbedf4`, 2026-12-16 16:48:47 UTC): the original paid-service
 provider, XLM402, returned Cloudflare 522 during development, which is why OrbitGuard migrated to
@@ -192,7 +192,7 @@ pnpm start          # run built API (node dist/server.js)
 ## Testing
 
 ```bash
-pnpm test           # 85 unit/integration tests, fully mocked, no network
+pnpm test           # 88 unit/integration tests, fully mocked, no network
 pnpm check          # lint + typecheck + test + build (must exit 0)
 pnpm test:testnet   # OPT-IN live Testnet spend (ENABLE_TESTNET_SPEND=true, tiny cap)
 ```
@@ -204,32 +204,41 @@ Testnet account and a very small spending cap.
 ## Live Testnet demonstration (completed 2026-12-16)
 
 Performed against the live Rail402 demo seller from the rotated payer
-`GCUD33K2KNFI65MUZRE3GBSQ4J6TRTMOXYFAMDXMOZIDL72FM3ZOVMKE`:
+`GCUD33K2KNFI65MUZRE3GBSQ4J6TRTMOXYFAMDXMOZIDL72FM3ZOVMKE`. Full judge-facing walkthrough in
+[docs/DEMO_SCRIPT.md](docs/DEMO_SCRIPT.md).
 
 1. Mission **"Lagos City Intelligence Brief"** approved → agent purchased
-   `https://demo.rail402.dev/weather?city=Lagos` (0.001 USDC, `domain_verified`).
-2. Seller returned `402`; policy validated challenge → reservation → signing → facilitator
-   settlement → `PAYMENT-RESPONSE` decoded → Horizon confirmed → `SETTLED`.
+   `https://demo.rail402.dev/weather?city=Lagos` (HTTP, 0.001 USDC, `domain_verified`) **and** the
+   `air_quality` MCP tool at `https://demo.rail402.dev/mcp` (streamable-http, 0.001 USDC) via the
+   official x402 MCP binding (payment in `params._meta["x402/payment"]`, settlement in the
+   result's `_meta["x402/payment-response"]`).
+2. Seller returned its challenge; policy validated network, asset, recipient, amount, caps and
+   budget **before** signing → atomic reservation → server-side signing → facilitator settlement →
+   decoded settlement response → Horizon confirmation → `SETTLED`.
 3. Settlement transactions (verified on Stellar Testnet):
    - `3063bed8a5ec3b5bc1ce816b0954e21cf690d4b6b136302c59d2d6813025cbda` (ledger 6285375)
    - `f9278fe278d0e98af305943ddf65f1478b5ee4c80478502b9da6cb04ec3ca0bc` (ledger 6285401)
    - `43b4b1d2f062aaef2ef9309c68244de33f6241dce9509a0d529e5e242787b192` (ledger 6285405)
+   - `46524e876028e362cf000ea546bf45fad3db2395e803da5abe7a0e393a813d4f` (ledger 6286706, weather)
+   - `bff4ff0d4e133a214ee3b3e50d202df5e92a1f9ec2459817168ac376803dfb37` (ledger 6286707, MCP air quality)
    - Verify: `https://stellar.expert/explorer/testnet/tx/<hash>`
 4. Mission **"Budget Enforcement Proof"**: first purchase settled (tx above), second purchase
    **DENIED `MISSION_BUDGET_EXHAUSTED` before signing** — signer invocations: zero; the denial is
    in the audit ledger with no transaction hash.
-5. Payer balance moved by exactly the purchased amounts (230.7608648 → 230.7578648 USDC across the
-   three settlements), confirming the facilitator-sponsor model end to end.
+5. Payer balance moved by exactly the purchased amounts (230.7608648 → 230.7548648 USDC across the
+   five settlements), confirming the facilitator-sponsor model end to end. The completed report
+   embeds both purchased payloads (Lagos: 21 °C sunny; AQI 71 moderate) plus itemized receipts.
 
 ## Known limitations
 
-- **MVP scope:** `exact` scheme only (`upto` is rejected by policy), HTTP + MCP-tool purchases,
-  single-user Testnet workspace, no Soroban on-chain spending contract (policy is enforced by the
-  backend before signing — stated plainly, not hidden behind on-chain claims).
-- **MCP purchases** route JSON-RPC `tools/call` through the same guarded path; live MCP settlement
-  was not part of the recorded demo (HTTP weather was).
-- **Horizon transient errors** surface as `0.00` balance in the wallet status until the next
-  refresh; spending decisions never depend on that read (mission budgets govern).
+- **MVP scope:** `exact` scheme only (`upto` is rejected by policy), single-user Testnet workspace,
+  no Soroban on-chain spending contract (policy is enforced by the backend before signing — stated
+  plainly, not hidden behind on-chain claims).
+- **MCP purchases** use the official x402 MCP binding (in-band challenge, `_meta["x402/payment"]`,
+  `_meta["x402/payment-response"]`); verified live once (air_quality) — sellers implementing only
+  the HTTP transport remain the common case.
+- **Horizon transient errors** surface as `Unavailable` (never as a false `0.00`); spending
+  decisions never depend on that read (mission budgets govern).
 - The hosted Bazaar also serves `stellar:pubnet`; the adapter filters to testnet-only, but the
   catalog itself is multi-network by design upstream.
 
@@ -237,7 +246,7 @@ Performed against the live Rail402 demo seller from the rotated payer
 
 - [docs/evidence/PROVIDER_MIGRATION.md](docs/evidence/PROVIDER_MIGRATION.md) — incident history,
   what was retained vs replaced, verifiability notes.
-- [docs/evidence/xlm402-cloudflare-522.png](docs/evidence/xlm402-cloudflare-522.png) — original
+- [docs/evidence/xlm402-cloudflare-522.jpg](docs/evidence/xlm402-cloudflare-522.jpg) — original
   Cloudflare 522 screenshot (byte-for-byte as captured).
 
 ## Hackathon

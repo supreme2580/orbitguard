@@ -50,6 +50,21 @@ vi.mock('@x402/stellar/exact/client', () => ({
   },
 }));
 
+// Stellar service mocked so unit tests never touch the network: the chain
+// "evidence" below is a SIMULATED fixture, never a real settlement.
+vi.mock('../stellar', () => ({
+  getTestnetUSDCSAC: async () =>
+    'CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA',
+  lookupTransaction: async (hash: string) => ({
+    hash,
+    ledger: 1,
+    confirmed: true,
+    successful: true,
+    feeCharged: '0',
+    explorerUrl: `https://stellar.expert/explorer/testnet/tx/${hash}`,
+  }),
+}));
+
 import { db, generateId, nowISO } from '../../db';
 import * as schema from '../../db/schema';
 import { executeGuardedPayment, PolicyDeniedError } from './index';
@@ -152,6 +167,139 @@ function installFetchMock(overrides: ChallengeOverrides = {}) {
     return new Response(JSON.stringify({ city: 'Lagos', temperature: 21, conditions: 'sunny' }), {
       status: 200,
       headers: { 'Content-Type': 'application/json' },
+    });
+  });
+  vi.stubGlobal('fetch', mock);
+  return mock;
+}
+
+// ---------------------------------------------------------------------------
+// In-band MCP fixtures. SIMULATED shapes derived from the verified live
+// response format of the Rail402 demo seller's streamable-http endpoint
+// (captured 2026-12-16). The transaction hash below is a unit-test fixture,
+// never a real settlement.
+// ---------------------------------------------------------------------------
+
+const MCP_URL = 'https://demo.rail402.dev/mcp';
+const SIM_TX_HASH = '1111111111111111111111111111111111111111111111111111111111111111';
+
+function sseFrame(payload: unknown): string {
+  return `event: message\ndata: ${JSON.stringify(payload)}\n\n`;
+}
+
+function inBandChallengeFrame(amount: string): string {
+  const challenge = {
+    x402Version: 2,
+    error: 'Payment required to access this tool',
+    resource: {
+      url: MCP_URL,
+      description: 'Current air quality index (AQI) for a city',
+      mimeType: 'application/json',
+    },
+    accepts: [
+      {
+        scheme: 'exact',
+        network: 'stellar:testnet',
+        amount,
+        asset: USDC_SAC,
+        payTo: APPROVED_RECIPIENT,
+        maxTimeoutSeconds: 300,
+        extra: { areFeesSponsored: true },
+      },
+    ],
+  };
+  return sseFrame({
+    result: {
+      content: [{ type: 'text', text: JSON.stringify(challenge) }],
+      structuredContent: challenge,
+    },
+  });
+}
+
+async function seedMcpMission(totalBudgetUnits: number) {
+  const missionId = generateId();
+  await db.insert(schema.missions).values({
+    id: missionId,
+    name: 'Gate Test MCP Mission',
+    goal: 'Test the in-band MCP policy gate',
+    status: 'APPROVED',
+    totalBudgetUnits,
+    maxPerRequestUnits: 300000,
+    spentUnits: 0,
+    reservedUnits: 0,
+    maxPurchases: 3,
+    allowSettledListings: false,
+    expiresAt: new Date(Date.now() + 30 * 60 * 1000).toISOString(),
+    createdAt: nowISO(),
+    policyVersion: 1,
+  });
+  await db.insert(schema.approvedRecipients).values({
+    id: generateId(),
+    missionId,
+    providerOrigin: SELLER_ORIGIN,
+    network: 'stellar:testnet',
+    publicAddress: APPROVED_RECIPIENT,
+    approvedByOwnerAt: nowISO(),
+    active: true,
+  });
+  await db.insert(schema.missionServices).values({
+    id: generateId(),
+    missionId,
+    serviceKey: 'air_quality',
+    httpMethod: 'POST',
+    routeTemplate: MCP_URL,
+    resourceType: 'mcp',
+    toolName: 'air_quality',
+    trust: 'domain_verified',
+    priceUnits: 10000,
+    payTo: APPROVED_RECIPIENT,
+    sellerOwner: APPROVED_RECIPIENT,
+    listingId: 'air-quality-listing-fixture',
+    params: '{"city":"Lagos"}',
+    enabled: true,
+    maxCalls: 5,
+    requiresUrlApproval: false,
+  });
+  return missionId;
+}
+
+// Mock global fetch for the in-band transport: 200 + SSE challenge on the
+// unpaid request; on the paid retry (JSON-RPC _meta["x402/payment"] per the
+// x402 MCP transport) 200 + SSE tool result with the settlement in the
+// result's _meta. SIMULATED fixtures, never real payments.
+function installInBandFetchMock(amount: string) {
+  const challengeBody = inBandChallengeFrame(amount);
+  const toolResult = { city: 'Lagos', aqi: 42, category: 'good' };
+  const settle = {
+    success: true,
+    transaction: SIM_TX_HASH,
+    network: 'stellar:testnet',
+    payer: APPROVED_RECIPIENT,
+  };
+  const paidBody = sseFrame({
+    result: {
+      content: [{ type: 'text', text: JSON.stringify(toolResult) }],
+      structuredContent: toolResult,
+      _meta: { 'x402/payment-response': settle },
+    },
+  });
+
+  const mock = vi.fn(async (input: unknown, init?: RequestInit) => {
+    const bodyText = typeof init?.body === 'string' ? init.body : '';
+    const headers = new Headers((init?.headers as Record<string, string>) ?? {});
+    const hasPayment =
+      bodyText.includes('"x402/payment"') ||
+      headers.has('PAYMENT-SIGNATURE') ||
+      headers.has('X-PAYMENT');
+    if (!hasPayment) {
+      return new Response(challengeBody, {
+        status: 200,
+        headers: { 'Content-Type': 'text/event-stream' },
+      });
+    }
+    return new Response(paidBody, {
+      status: 200,
+      headers: { 'Content-Type': 'text/event-stream' },
     });
   });
   vi.stubGlobal('fetch', mock);
@@ -315,6 +463,71 @@ describe('x402 policy gate (signer invocation)', () => {
     expect(createPaymentPayloadSpy.mock.calls.length).toBeGreaterThan(0);
     // And it was NOT a policy denial
     expect(thrown).not.toBeInstanceOf(PolicyDeniedError);
+  });
+
+  // -------------------------------------------------------------------------
+  // In-band MCP challenges (streamable-http sellers embed the challenge in the
+  // tool result instead of returning HTTP 402). Fixtures below are SIMULATED
+  // shapes derived from the verified live response format — never real payments.
+  // -------------------------------------------------------------------------
+
+  it('in-band MCP challenge: allowed purchase is signed, settled and verified', async () => {
+    const missionId = await seedMcpMission(700000);
+    installInBandFetchMock('10000');
+    createPaymentPayloadSpy.mockResolvedValue({
+      x402Version: 2,
+      payload: { transaction: 'simulated-signed-payload' },
+    });
+
+    const result = await executeGuardedPayment({
+      missionId,
+      requestId: generateId(),
+      serviceKey: 'air_quality',
+      httpMethod: 'POST',
+      resourceUrl: MCP_URL,
+      resourceType: 'mcp',
+      body: { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'air_quality', arguments: { city: 'Lagos' } } },
+    });
+
+    expect(result.success).toBe(true);
+    expect(result.transactionHash).toBe(SIM_TX_HASH);
+    expect(result.responseData).toEqual({ city: 'Lagos', aqi: 42, category: 'good' });
+    // Signer path reached exactly once (in-band challenge -> payload -> retry).
+    expect(createPaymentPayloadSpy).toHaveBeenCalledTimes(1);
+
+    const attempt = await db.query.paymentAttempts.findFirst({});
+    expect(attempt?.status).toBe('SETTLED');
+    expect(attempt?.transactionHash).toBe(SIM_TX_HASH);
+    expect(attempt?.chainVerified).toBe(true);
+  });
+
+  it('in-band MCP challenge: over-budget purchase is denied and the signer is NEVER invoked', async () => {
+    // Budget 0.005 USDC; the in-band challenge asks 0.01 USDC.
+    const missionId = await seedMcpMission(50000);
+    installInBandFetchMock('100000');
+
+    let thrown: unknown;
+    try {
+      await executeGuardedPayment({
+        missionId,
+        requestId: generateId(),
+        serviceKey: 'air_quality',
+        httpMethod: 'POST',
+        resourceUrl: MCP_URL,
+        resourceType: 'mcp',
+        body: { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'air_quality', arguments: { city: 'Lagos' } } },
+      });
+    } catch (error) {
+      thrown = error;
+    }
+
+    expect(thrown).toBeInstanceOf(PolicyDeniedError);
+    expect((thrown as PolicyDeniedError).code).toBe('MISSION_BUDGET_EXHAUSTED');
+    expect(createPaymentPayloadSpy).toHaveBeenCalledTimes(0);
+
+    const attempt = await db.query.paymentAttempts.findFirst({});
+    expect(attempt?.status).toBe('DENIED');
+    expect(attempt?.denialCode).toBe('MISSION_BUDGET_EXHAUSTED');
   });
 
   it('CONCURRENCY: two simultaneous purchases cannot overspend the mission budget', async () => {

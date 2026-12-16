@@ -11,7 +11,7 @@
 The original build brief in this document specified **XLM402** (`https://xlm402.com`) as the paid
 service provider. During development, XLM402's origin returned **Cloudflare HTTP 522 (connection
 timed out)** — recorded on 2026-12-16 at 16:48:47 UTC with Cloudflare Ray ID `a6af2d0098cbedf4`
-(original screenshot preserved at `docs/evidence/xlm402-cloudflare-522.png`; incident history in
+(original screenshot preserved at `docs/evidence/xlm402-cloudflare-522.jpg`; incident history in
 `docs/evidence/PROVIDER_MIGRATION.md`). The outage prevented reliable live integration testing.
 
 OrbitGuard therefore migrated the **external paid-service provider** to the **Rail402 Stellar

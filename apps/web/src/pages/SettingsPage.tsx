@@ -160,7 +160,7 @@ export function SettingsPage() {
               </div>
               <div className="p-3 bg-surface rounded-control">
                 <p className="text-xs text-text-secondary">XLM Balance</p>
-                <p className="tabular-nums text-lg font-semibold text-text">{wallet.xlmBalance || '0.0000000'}</p>
+                <p className="tabular-nums text-lg font-semibold text-text">{wallet.xlmBalance || 'Unavailable'}</p>
               </div>
             </div>
             

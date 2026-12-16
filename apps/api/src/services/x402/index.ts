@@ -25,9 +25,13 @@ import { createEd25519Signer } from '@x402/stellar';
 import { ExactStellarScheme } from '@x402/stellar/exact/client';
 import {
   x402Client,
-  wrapFetchWithPayment,
   decodePaymentResponseHeader,
 } from '@x402/fetch';
+import type { PaymentRequired } from '@x402/fetch';
+import {
+  encodePaymentSignatureHeader,
+  decodePaymentRequiredHeader,
+} from '@x402/core/http';
 import type { PaymentRequirements } from '@x402/fetch';
 
 // SettleResponse is not re-exported by @x402/fetch and @x402/core is not a direct
@@ -84,6 +88,8 @@ export interface GuardedFetchOptions {
   route?: string;
   /** Canonical full HTTPS URL of the paid resource (challenge re-verifies origin). */
   resourceUrl: string;
+  /** Resource kind: 'http' JSON APIs, or 'mcp' streamable-http tool endpoints. */
+  resourceType?: 'http' | 'mcp';
   /**
    * Destination URL for services that fetch owner-supplied URLs (the paid
    * request still goes to the seller). Validated SSRF-safe and required to be
@@ -411,6 +417,218 @@ async function evaluatePolicy(
 }
 
 // ============================================================================
+// x402 challenge extraction (HTTP 402 header + in-band MCP transports)
+// ============================================================================
+
+/** Read a response body once, tolerating empty or invalid bodies. */
+async function readBodyText(response: Response): Promise<string> {
+  try {
+    return await response.text();
+  } catch {
+    return '';
+  }
+}
+
+export interface ExtractedChallenge {
+  paymentRequired: PaymentRequired;
+  source: 'header' | 'inband';
+}
+
+/**
+ * Extract the x402 payment challenge from a response.
+ *
+ * - HTTP 402 + PAYMENT-REQUIRED header: the standard transport.
+ * - In-band: some MCP streamable-http sellers embed the x402 v2 PaymentRequired
+ *   object inside the JSON-RPC result (HTTP 200 + SSE) instead of returning 402.
+ *   Recognising it keeps OrbitGuard in control: the challenge is still validated
+ *   by policy BEFORE signing, and an unrecognised body can never be mistaken for
+ *   purchased data.
+ */
+function extractChallenge(response: Response, bodyText: string): ExtractedChallenge | null {
+  if (response.status === 402) {
+    const header =
+      response.headers.get('PAYMENT-REQUIRED') || response.headers.get('X-PAYMENT');
+    if (!header) return null;
+    try {
+      return { paymentRequired: decodePaymentRequiredHeader(header), source: 'header' };
+    } catch {
+      return null;
+    }
+  }
+
+  const contentType = response.headers.get('content-type') ?? '';
+  if (!contentType.includes('json') && !contentType.includes('event-stream')) {
+    return null;
+  }
+  for (const candidate of challengeCandidates(bodyText, contentType)) {
+    const found = asInBandChallenge(candidate);
+    if (found) return { paymentRequired: found, source: 'inband' };
+  }
+  return null;
+}
+
+/** Yield JSON objects found in a (possibly SSE) body, including nested JSON-RPC parts. */
+function* challengeCandidates(bodyText: string, contentType: string): Generator<unknown> {
+  if (!bodyText) return;
+  if (contentType.includes('event-stream')) {
+    for (const line of bodyText.split('\n')) {
+      const trimmed = line.trim();
+      if (!trimmed.startsWith('data:')) continue;
+      try {
+        yield* deepCandidates(JSON.parse(trimmed.slice(5).trim()));
+      } catch {
+        // non-JSON frame
+      }
+    }
+    return;
+  }
+  try {
+    yield* deepCandidates(JSON.parse(bodyText));
+  } catch {
+    // non-JSON body
+  }
+}
+
+function* deepCandidates(value: unknown): Generator<unknown> {
+  if (!value || typeof value !== 'object') return;
+  yield value;
+  const obj = value as Record<string, unknown>;
+  yield obj.structuredContent;
+  const result = obj.result as Record<string, unknown> | undefined;
+  if (result && typeof result === 'object') {
+    yield result.structuredContent;
+    const content = result.content;
+    if (Array.isArray(content)) {
+      for (const part of content) {
+        if (
+          part &&
+          typeof part === 'object' &&
+          typeof (part as { text?: unknown }).text === 'string'
+        ) {
+          try {
+            yield JSON.parse((part as { text: string }).text);
+          } catch {
+            // plain-text part
+          }
+        }
+      }
+    }
+  }
+}
+
+function asInBandChallenge(value: unknown): PaymentRequired | null {
+  if (!value || typeof value !== 'object') return null;
+  const obj = value as Record<string, unknown>;
+  if (
+    obj.x402Version === 2 &&
+    Array.isArray(obj.accepts) &&
+    obj.accepts.length > 0 &&
+    obj.resource &&
+    typeof obj.resource === 'object'
+  ) {
+    return value as PaymentRequired;
+  }
+  return null;
+}
+
+/** Extract the paid tool result / JSON body from a (possibly SSE) response. */
+function extractResultData(bodyText: string, contentType: string): unknown {
+  if (!bodyText) return null;
+  if (!contentType.includes('event-stream')) {
+    try {
+      return JSON.parse(bodyText);
+    } catch {
+      return null;
+    }
+  }
+  let last: unknown = null;
+  for (const line of bodyText.split('\n')) {
+    const trimmed = line.trim();
+    if (!trimmed.startsWith('data:')) continue;
+    try {
+      const frame = JSON.parse(trimmed.slice(5).trim()) as {
+        result?: Record<string, unknown>;
+      };
+      const result = frame.result;
+      if (result && typeof result === 'object') {
+        const content = result.content;
+        if (Array.isArray(content)) {
+          for (const part of content) {
+            if (
+              part &&
+              typeof part === 'object' &&
+              typeof (part as { text?: unknown }).text === 'string'
+            ) {
+              const text = (part as { text: string }).text;
+              try {
+                last = JSON.parse(text);
+              } catch {
+                last = text;
+              }
+            }
+          }
+        }
+        if (last === null && result.structuredContent) {
+          last = result.structuredContent;
+        }
+      } else {
+        last = frame;
+      }
+    } catch {
+      // non-JSON frame
+    }
+  }
+  return last;
+}
+
+/** Inject the signed payment into a JSON-RPC tools/call per the x402 MCP transport. */
+function withMcpPaymentMeta(body: unknown, paymentPayload: unknown): unknown {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return body;
+  const obj = body as Record<string, unknown>;
+  const params = (
+    obj.params && typeof obj.params === 'object' && !Array.isArray(obj.params)
+      ? obj.params
+      : {}
+  ) as Record<string, unknown>;
+  const meta = (
+    params._meta && typeof params._meta === 'object' && !Array.isArray(params._meta)
+      ? params._meta
+      : {}
+  ) as Record<string, unknown>;
+  meta['x402/payment'] = paymentPayload;
+  params._meta = meta;
+  return { ...obj, params };
+}
+
+/**
+ * Extract settlement from an MCP tool result's `_meta["x402/payment-response"]`.
+ * Accepts either the base64 header encoding or a plain SettleResponse object.
+ */
+function extractInBandSettle(bodyText: string, contentType: string): SettleResponse | null {
+  for (const candidate of challengeCandidates(bodyText, contentType)) {
+    const value = candidate as Record<string, unknown> | null;
+    if (!value || typeof value !== 'object') continue;
+    const result = value.result as Record<string, unknown> | undefined;
+    const meta = (result?._meta ?? value._meta) as Record<string, unknown> | undefined;
+    if (!meta) continue;
+    const raw = meta['x402/payment-response'];
+    if (raw === undefined || raw === null) continue;
+    if (typeof raw === 'string') {
+      try {
+        return decodePaymentResponseHeader(raw) as SettleResponse;
+      } catch {
+        // not the base64 encoding; try object form below
+      }
+      continue;
+    }
+    if (typeof raw === 'object' && typeof (raw as Record<string, unknown>).success === 'boolean') {
+      return raw as SettleResponse;
+    }
+  }
+  return null;
+}
+
+// ============================================================================
 // Budget reservation / settlement (Task 3, Task 6) — atomic + idempotent
 // ============================================================================
 
@@ -508,8 +726,10 @@ export async function confirmSettlement(
 
 /**
  * Release a held reservation exactly once (idempotent) and mark the attempt
- * FAILED. Applies to states that still hold a reservation: RESERVED (pre-sign
- * failure) and UNCERTAIN (reconciled as conclusively unsuccessful).
+ * FAILED. Applies to states that can still hold a reservation without a
+ * settled payment: RESERVED (pre-sign failure), SIGNING (seller rejected the
+ * signature — settlement never happened) and UNCERTAIN (reconciled as
+ * conclusively unsuccessful).
  */
 export async function releaseReservation(
   paymentAttemptId: string,
@@ -520,8 +740,14 @@ export async function releaseReservation(
       where: eq(schema.paymentAttempts.id, paymentAttemptId),
     });
     if (!attempt) return;
-    // Only RESERVED or UNCERTAIN hold a reservation; anything else is terminal.
-    if (attempt.status !== 'RESERVED' && attempt.status !== 'UNCERTAIN') return;
+    // Only these states can hold a reservation without a settled payment.
+    if (
+      attempt.status !== 'RESERVED' &&
+      attempt.status !== 'SIGNING' &&
+      attempt.status !== 'UNCERTAIN'
+    ) {
+      return;
+    }
 
     const mission = await tx.query.missions.findFirst({
       where: eq(schema.missions.id, missionId),
@@ -697,16 +923,19 @@ export async function executeGuardedPayment(
     });
   });
 
-  const paidFetch = wrapFetchWithPayment(fetch, client);
-  // The canonical resource URL is the fetch target; the seller's 402 challenge
-  // then re-states the authoritative payment parameters, which the policy hook
-  // verifies against the mission's approvals.
   const url = options.resourceUrl;
+  // MCP streamable-http transports reject clients that do not declare BOTH
+  // Accept types (HTTP 406) and signal payment requirements in-band inside the
+  // tool result instead of via HTTP 402.
+  const accept =
+    options.resourceType === 'mcp'
+      ? 'application/json, text/event-stream'
+      : 'application/json';
   const init: RequestInit = {
     method: options.httpMethod,
     headers: {
       'Content-Type': 'application/json',
-      Accept: 'application/json',
+      Accept: accept,
       ...(options.headers as Record<string, string> | undefined),
     },
     body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
@@ -714,7 +943,62 @@ export async function executeGuardedPayment(
   };
 
   try {
-    const response = await paidFetch(url, init);
+    const firstResponse = await fetch(url, init);
+    const firstText = await readBodyText(firstResponse);
+    const challenge = extractChallenge(firstResponse, firstText);
+
+    let response = firstResponse;
+    let responseText = firstText;
+
+    if (challenge) {
+      // The policy gate (onBeforePaymentCreation) runs inside createPaymentPayload:
+      // an abort throws BEFORE the signer is invoked — the identical guarantee as
+      // the SDK-wrapped 402 flow, now also covering in-band MCP challenges.
+      const paymentPayload = await client.createPaymentPayload(challenge.paymentRequired);
+
+      if (options.resourceType === 'mcp') {
+        // Official x402 MCP transport: the payment rides in the JSON-RPC call's
+        // params._meta["x402/payment"] (not an HTTP header), and settlement
+        // returns in the result's _meta["x402/payment-response"].
+        response = await fetch(url, {
+          ...init,
+          body: JSON.stringify(withMcpPaymentMeta(options.body, paymentPayload)),
+        });
+      } else {
+        const signatureHeader = encodePaymentSignatureHeader(paymentPayload);
+        response = await fetch(url, {
+          ...init,
+          headers: {
+            ...(init.headers as Record<string, string>),
+            'PAYMENT-SIGNATURE': signatureHeader,
+          },
+        });
+      }
+      responseText = await readBodyText(response);
+
+      // Some MCP transports re-issue the challenge in-band when the payment is
+      // rejected: conclusive failure — the seller never settled, funds never moved.
+      const rejected = extractChallenge(response, responseText);
+      if (rejected && rejected.source === 'inband') {
+        await releaseReservation(paymentAttemptId, options.missionId);
+        await db
+          .update(schema.paymentAttempts)
+          .set({ status: 'FAILED', updatedAt: nowISO() })
+          .where(eq(schema.paymentAttempts.id, paymentAttemptId));
+        await logEvent({
+          missionId: options.missionId,
+          paymentAttemptId,
+          eventType: 'PAYMENT_FAILED',
+          status: 'FAILED',
+          message: 'Seller rejected the payment signature and re-issued the challenge',
+        });
+        return {
+          success: false,
+          paymentAttemptId,
+          error: 'Seller rejected the payment signature',
+        };
+      }
+    }
 
     // ---- Settlement verification (Task 6, Task 7) ----
     const settlementHeader =
@@ -728,6 +1012,10 @@ export async function executeGuardedPayment(
       } catch {
         settle = null;
       }
+    }
+    if (!settle) {
+      // MCP transport: settlement rides in the result's _meta.
+      settle = extractInBandSettle(responseText, response.headers.get('content-type') ?? '');
     }
 
     const verifiedSuccess =
@@ -866,7 +1154,10 @@ export async function executeGuardedPayment(
       metadata: { transactionHash: settle!.transaction },
     });
 
-    const responseData = await response.json().catch(() => null);
+    const responseData = extractResultData(
+      responseText,
+      response.headers.get('content-type') ?? ''
+    );
 
     return {
       success: true,

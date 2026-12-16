@@ -4,10 +4,14 @@ import { persist } from 'zustand/middleware';
 interface WalletState {
   connected: boolean;
   publicAddress: string | null;
-  usdcBalance: string;
+  /** Formatted USDC balance; null when Horizon could not be read. */
+  usdcBalance: string | null;
   usdcBalanceUnits: number;
+  /** True only when balances were actually read from the chain. */
+  balancesAvailable: boolean;
   hasTrustline: boolean;
-  xlmBalance: string;
+  /** Formatted XLM balance; null when Horizon could not be read. */
+  xlmBalance: string | null;
   loading: boolean;
   error: string | null;
   fetchWallet: () => Promise<void>;
@@ -20,10 +24,11 @@ export const useWalletStore = create<WalletState>()(
     (set) => ({
       connected: false,
       publicAddress: null,
-      usdcBalance: '0.00',
+      usdcBalance: null,
       usdcBalanceUnits: 0,
+      balancesAvailable: false,
       hasTrustline: false,
-      xlmBalance: '0.0000000',
+      xlmBalance: null,
       loading: false,
       error: null,
       
@@ -37,10 +42,11 @@ export const useWalletStore = create<WalletState>()(
           set({
             connected: data.configured,
             publicAddress: data.publicAddress,
-            usdcBalance: data.usdcBalance || '0.00',
+            usdcBalance: data.usdcBalance ?? null,
             usdcBalanceUnits: Number(data.usdcBalanceUnits || 0),
+            balancesAvailable: Boolean(data.balancesAvailable),
             hasTrustline: data.hasTrustline,
-            xlmBalance: data.xlmBalance || '0.0000000',
+            xlmBalance: data.xlmBalance ?? null,
             loading: false,
           });
         } catch (error) {
@@ -59,6 +65,7 @@ export const useWalletStore = create<WalletState>()(
         publicAddress: state.publicAddress,
         usdcBalance: state.usdcBalance,
         usdcBalanceUnits: state.usdcBalanceUnits,
+        balancesAvailable: state.balancesAvailable,
         hasTrustline: state.hasTrustline,
         xlmBalance: state.xlmBalance,
       }),

@@ -15,6 +15,16 @@ const paymentStatusConfig: Record<PaymentStatus, { label: string; color: string 
   DENIED: { label: 'Denied', color: 'badge-denied' },
 };
 
+// Run-event statuses (audit trail) are distinct from payment-attempt statuses.
+const eventStatusConfig: Record<string, { label: string; color: string }> = {
+  SUCCESS: { label: 'Success', color: 'badge-success' },
+  PENDING: { label: 'Pending', color: 'badge-info' },
+  DENIED: { label: 'Denied', color: 'badge-denied' },
+  ERROR: { label: 'Error', color: 'badge-danger' },
+  FAILED: { label: 'Failed', color: 'badge-danger' },
+  UNCERTAIN: { label: 'Uncertain', color: 'badge-uncertain' },
+};
+
 export function ActivityPage() {
   const [data, setData] = useState<any>(null);
   const [loading, setLoading] = useState(true);
@@ -112,6 +122,8 @@ export function ActivityPage() {
               <option value="SUCCESS">Success</option>
               <option value="DENIED">Denied</option>
               <option value="ERROR">Error</option>
+              <option value="FAILED">Failed</option>
+              <option value="UNCERTAIN">Uncertain</option>
               <option value="PENDING">Pending</option>
             </select>
             <input
@@ -153,7 +165,10 @@ export function ActivityPage() {
               </thead>
               <tbody>
                 {items.map((event: any) => {
-                  const statusConfig = paymentStatusConfig[event.status as PaymentStatus] || paymentStatusConfig.QUOTED;
+                  const statusConfig =
+                    eventStatusConfig[event.status as string] ||
+                    paymentStatusConfig[event.status as PaymentStatus] ||
+                    { label: String(event.status), color: 'badge-neutral' };
                   return (
                     <tr key={event.id}>
                       <td className="text-text-secondary text-sm">{formatRelativeTime(event.createdAt)}</td>

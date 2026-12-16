@@ -14,6 +14,7 @@ const SAMPLE_WALLET = {
   publicAddress: 'GAXK4BYIYE5NN6LCCHPF6H7P7O5XPNDGT4XJESNZVEQVXR56ZREEEJWE',
   usdcBalance: '233.9500000',
   usdcBalanceUnits: 2339500000,
+  balancesAvailable: true,
   hasTrustline: true,
   xlmBalance: '9899.9900000',
 };
@@ -23,10 +24,11 @@ describe('useWalletStore', () => {
     useWalletStore.setState({
       connected: false,
       publicAddress: null,
-      usdcBalance: '0.00',
+      usdcBalance: null,
       usdcBalanceUnits: 0,
+      balancesAvailable: false,
       hasTrustline: false,
-      xlmBalance: '0.0000000',
+      xlmBalance: null,
       loading: false,
       error: null,
     });
@@ -61,6 +63,32 @@ describe('useWalletStore', () => {
     expect(state.hasTrustline).toBe(true);
     expect(state.loading).toBe(false);
     expect(state.error).toBeNull();
+  });
+
+  it('fetchWallet keeps balances null when the chain read is unavailable', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => ({
+        ok: true,
+        json: async () => ({
+          configured: true,
+          publicAddress: 'GTESTPUBLICADDRESSXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX',
+          usdcBalance: null,
+          usdcBalanceUnits: 0,
+          balancesAvailable: false,
+          hasTrustline: true,
+          xlmBalance: null,
+        }),
+      }))
+    );
+
+    await useWalletStore.getState().fetchWallet();
+
+    const state = useWalletStore.getState();
+    // Never masquerade an unread balance as 0.00.
+    expect(state.usdcBalance).toBeNull();
+    expect(state.xlmBalance).toBeNull();
+    expect(state.balancesAvailable).toBe(false);
   });
 
   it('fetchWallet fails safe (disconnected + error) when the API errors', async () => {

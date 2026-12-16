@@ -20,8 +20,8 @@ async function main() {
     console.log(`   Public Key: ${wallet.publicKey}`);
     console.log(`   Short: ${wallet.publicKey.slice(0, 6)}...${wallet.publicKey.slice(-4)}`);
   }
-  console.log(`   XLM Balance: ${wallet.xlmBalance}`);
-  console.log(`   USDC Balance: ${wallet.usdcBalance} (${wallet.usdcBalanceUnits} units)`);
+  console.log(`   XLM Balance: ${wallet.xlmBalance ?? 'Unavailable'}`);
+  console.log(`   USDC Balance: ${wallet.usdcBalance ?? 'Unavailable'} (${wallet.usdcBalanceUnits} units)`);
   console.log(`   Trustline: ${wallet.hasTrustline ? 'Active' : 'Missing'}`);
   console.log(`   Needs Funding: ${wallet.needsFunding ? 'Yes' : 'No'}`);
   console.log(`   Needs Trustline: ${wallet.needsTrustline ? 'Yes' : 'No'}`);
@@ -73,7 +73,8 @@ async function main() {
     console.log('\n   Missing:');
     if (!wallet.configured) console.log('     - Wallet not configured');
     if (!wallet.hasTrustline) console.log('     - USDC trustline missing');
-    if (wallet.usdcBalanceUnits === 0) console.log('     - No USDC balance');
+    if (!wallet.balancesAvailable) console.log('     - Wallet balances unreadable (Horizon error)');
+    else if (wallet.usdcBalanceUnits === 0) console.log('     - No USDC balance');
     if (!health.healthy) console.log('     - Rail402 marketplace unavailable');
   }
   

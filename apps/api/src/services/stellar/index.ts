@@ -41,10 +41,11 @@ const horizon = new Horizon.Server(config.stellarHorizonUrl);
 export interface TestnetAccount {
   publicKey: string;
   secretKey: string;
-  usdcBalance: string; // formatted USDC
+  usdcBalance: string | null; // formatted USDC; null when unreadable
   usdcBalanceUnits: number; // raw base units
   hasTrustline: boolean;
-  xlmBalance: string;
+  xlmBalance: string | null; // null when unreadable
+  balancesAvailable: boolean;
 }
 
 /**
@@ -117,7 +118,9 @@ export async function hasUSDCTrustline(publicKey: string): Promise<boolean> {
 /**
  * Get USDC balance for account
  */
-export async function getUSDCBalance(publicKey: string): Promise<{ formatted: string; units: number }> {
+export async function getUSDCBalance(
+  publicKey: string
+): Promise<{ formatted: string | null; units: number; available: boolean }> {
   try {
     const account = await horizon.loadAccount(publicKey);
     const usdcBalance = account.balances.find(
@@ -128,26 +131,29 @@ export async function getUSDCBalance(publicKey: string): Promise<{ formatted: st
     );
     
     if (!usdcBalance) {
-      return { formatted: '0.00', units: 0 };
+      // No USDC trustline/balance line: a true zero, not a read failure.
+      return { formatted: '0.00', units: 0, available: true };
     }
     
     const units = Math.floor(parseFloat(usdcBalance.balance) * 10_000_000);
-    return { formatted: formatUSDC(units), units };
+    return { formatted: formatUSDC(units), units, available: true };
   } catch {
-    return { formatted: '0.00', units: 0 };
+    // Horizon unreachable: balance UNKNOWN. Never masquerade as 0.00.
+    return { formatted: null, units: 0, available: false };
   }
 }
 
 /**
- * Get XLM balance for account
+ * Get XLM balance for account. Returns null when the balance could not be
+ * read (Horizon unreachable) — callers must not display that as 0.
  */
-export async function getXLMBalance(publicKey: string): Promise<string> {
+export async function getXLMBalance(publicKey: string): Promise<string | null> {
   try {
     const account = await horizon.loadAccount(publicKey);
     const xlmBalance = account.balances.find(b => b.asset_type === 'native');
-    return xlmBalance?.balance || '0.0000000';
+    return xlmBalance?.balance ?? '0.0000000';
   } catch {
-    return '0.0000000';
+    return null;
   }
 }
 
@@ -171,6 +177,7 @@ export async function getTestnetAccountStatus(secretKey: string): Promise<Testne
     usdcBalanceUnits: usdcBalance.units,
     hasTrustline,
     xlmBalance,
+    balancesAvailable: usdcBalance.available && xlmBalance !== null,
   };
 }
 
@@ -254,10 +261,14 @@ export function unitsToUSDC(units: number): string {
 export interface TestnetSetupStatus {
   configured: boolean;
   publicKey?: string;
-  usdcBalance: string;
+  /** Formatted USDC balance, or null when Horizon could not be read. */
+  usdcBalance: string | null;
   usdcBalanceUnits: number;
   hasTrustline: boolean;
-  xlmBalance: string;
+  /** Formatted XLM balance, or null when Horizon could not be read. */
+  xlmBalance: string | null;
+  /** True only when both balances were actually read from Horizon. */
+  balancesAvailable: boolean;
   needsFunding: boolean;
   needsTrustline: boolean;
   needsUSDC: boolean;
@@ -273,11 +284,12 @@ export async function checkTestnetSetup(secretKey?: string): Promise<TestnetSetu
   if (!secretKey) {
     return {
       configured: false,
-      usdcBalance: '0.00',
+      usdcBalance: null,
       usdcBalanceUnits: 0,
       hasTrustline: false,
-      xlmBalance: '0.0000000',
-      needsFunding: true,
+      xlmBalance: null,
+      balancesAvailable: false,
+      needsFunding: false,
       needsTrustline: true,
       needsUSDC: true,
       errors: ['No secret key configured'],
@@ -294,20 +306,23 @@ export async function checkTestnetSetup(secretKey?: string): Promise<TestnetSetu
       usdcBalanceUnits: status.usdcBalanceUnits,
       hasTrustline: status.hasTrustline,
       xlmBalance: status.xlmBalance,
-      needsFunding: parseFloat(status.xlmBalance) < 1,
+      balancesAvailable: status.balancesAvailable,
+      // Never claim funding/USDC is needed based on an unread balance.
+      needsFunding: status.xlmBalance !== null && parseFloat(status.xlmBalance) < 1,
       needsTrustline: !status.hasTrustline,
-      needsUSDC: status.usdcBalanceUnits === 0,
+      needsUSDC: status.balancesAvailable && status.usdcBalanceUnits === 0,
       errors,
     };
   } catch (error) {
     errors.push(`Failed to check account: ${error}`);
     return {
       configured: false,
-      usdcBalance: '0.00',
+      usdcBalance: null,
       usdcBalanceUnits: 0,
       hasTrustline: false,
-      xlmBalance: '0.0000000',
-      needsFunding: true,
+      xlmBalance: null,
+      balancesAvailable: false,
+      needsFunding: false,
       needsTrustline: true,
       needsUSDC: true,
       errors,

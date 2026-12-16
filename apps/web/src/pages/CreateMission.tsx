@@ -42,7 +42,7 @@ function paramKeys(service: DiscoveredService): string[] {
 
 export function CreateMission() {
   const navigate = useNavigate();
-  const { usdcBalanceUnits } = useWalletStore();
+  const { usdcBalanceUnits, balancesAvailable } = useWalletStore();
 
   const [name, setName] = useState('Lagos City Intelligence Brief');
   const [goal, setGoal] = useState(
@@ -154,7 +154,7 @@ export function CreateMission() {
     if (maxUnits <= 0) newErrors.maxPerRequestUsdc = 'Per-request cap must be positive';
     if (maxUnits > totalUnits) newErrors.maxPerRequestUsdc = 'Per-request cap cannot exceed total budget';
     if (totalUnits > parseUSDC('1.00')) newErrors.totalBudgetUsdc = 'Total budget cannot exceed 1.00 USDC for MVP';
-    if (totalUnits > usdcBalanceUnits) newErrors.totalBudgetUsdc = `Total budget exceeds wallet balance (${maxBudgetUsdc} USDC)`;
+    if (balancesAvailable && totalUnits > usdcBalanceUnits) newErrors.totalBudgetUsdc = `Total budget exceeds wallet balance (${maxBudgetUsdc} USDC)`;
 
     if (maxPurchases < 1 || maxPurchases > 5) newErrors.maxPurchases = 'Max purchases must be 1-5';
     if (expiryMinutes < 5 || expiryMinutes > 120) newErrors.expiryMinutes = 'Expiry must be 5-120 minutes';
@@ -272,7 +272,9 @@ export function CreateMission() {
                 />
               </div>
               {errors.totalBudgetUsdc && <p className="text-xs text-danger mt-1">{errors.totalBudgetUsdc}</p>}
-              <p className="text-xs text-text-muted mt-1">Max: {maxBudgetUsdc} USDC (wallet balance)</p>
+              <p className="text-xs text-text-muted mt-1">
+                Max: {maxBudgetUsdc} USDC ({balancesAvailable ? 'wallet balance' : 'wallet balance unavailable'})
+              </p>
             </div>
             <div>
               <label htmlFor="maxPerRequest" className="label">Max per purchase (USDC)</label>
