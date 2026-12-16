@@ -76,7 +76,11 @@ export const missionsApi = {
     body: JSON.stringify(data),
   }),
   
-  approve: (id: string) => request<any>(`/missions/${id}/approve`, { method: 'POST' }),
+  approve: (id: string, allowSettledListings = false) =>
+    request<any>(`/missions/${id}/approve`, {
+      method: 'POST',
+      body: JSON.stringify({ allowSettledListings }),
+    }),
   
   run: (id: string) => request<any>(`/missions/${id}/run`, { method: 'POST' }),
   
@@ -97,10 +101,42 @@ export const missionsApi = {
   },
 };
 
-// Services
+// Services — live Rail402 Bazaar discovery
+export interface DiscoveredService {
+  serviceKey: string;
+  resourceUrl: string;
+  resourceType: 'http' | 'mcp';
+  method: string;
+  toolName?: string;
+  description: string;
+  mimeType?: string;
+  priceUnits: number;
+  asset: string;
+  network: string;
+  scheme: string;
+  payTo: string;
+  sellerOwner: string;
+  trust: 'settled' | 'origin_verified' | 'domain_verified';
+  settlements: number;
+  listingId: string;
+  listingVersion: number;
+  inputExample?: unknown;
+}
+
+export interface ServicesResponse {
+  marketplace: string;
+  network: string;
+  query: string | null;
+  services: DiscoveredService[];
+  count: number;
+  checkedAt: string;
+}
+
 export const servicesApi = {
-  list: () => request<any>('/services'),
-  categories: () => request<any>('/services/categories'),
+  list: (limit = 100) => request<ServicesResponse>(`/services?limit=${limit}`),
+  search: (q: string, limit = 20) =>
+    request<ServicesResponse>(`/services/search?q=${encodeURIComponent(q)}&limit=${limit}`),
+  health: () => request<any>('/services/health'),
 };
 
 // Activity

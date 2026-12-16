@@ -1,117 +1,205 @@
-import { useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { ArrowLeft, Loader2, AlertCircle, CheckCircle, Info } from 'lucide-react';
-import { missionsApi } from '../lib/api';
-import type { ServiceKey, NewsCategory } from '@orbitguard/shared';
-import { formatUSDC, parseUSDC, NEWS_CATEGORIES } from '@orbitguard/shared';
+import { ArrowLeft, Loader2, AlertCircle, CheckCircle, Info, Search, ShieldCheck } from 'lucide-react';
+import { missionsApi, servicesApi, type DiscoveredService } from '../lib/api';
+import { formatUSDC, parseUSDC } from '@orbitguard/shared';
 import { useWalletStore } from '../hooks/useWalletStore';
 
-const DEFAULT_VALUES = {
-  name: 'Technology Signal Brief',
-  goal: 'Find the latest important technology developments, inspect two relevant original articles, and prepare a concise evidence-based briefing. Highlight the key developments, why they matter, and include source links.',
-  category: 'tech' as NewsCategory,
-  totalBudgetUsdc: '0.07',
-  maxPerRequestUsdc: '0.03',
-  maxArticles: 2,
-  expiryMinutes: 30,
-  enabledServices: ['news', 'scrape'] as ServiceKey[],
-  requireDomainApproval: true,
-  note: '',
-};
+interface Selection {
+  service: DiscoveredService;
+  params: Record<string, string>;
+}
+
+/**
+ * Derive the owner-editable call-parameter keys from the seller-declared
+ * input example (query params, path params, body properties or MCP arguments).
+ * Returns [] when the listing declares no parameters.
+ */
+function paramKeys(service: DiscoveredService): string[] {
+  const info = (service.inputExample as
+    | { input?: Record<string, unknown> }
+    | undefined
+    )?.input as Record<string, unknown> | undefined;
+  if (!info) return [];
+
+  const sources: unknown[] = [
+    info.queryParams,
+    info.pathParams,
+    (info.body as { properties?: unknown } | undefined)?.properties ?? info.body,
+    (info.arguments as { properties?: unknown } | undefined)?.properties ?? info.arguments,
+  ];
+
+  const keys = new Set<string>();
+  for (const source of sources) {
+    if (source && typeof source === 'object' && !Array.isArray(source)) {
+      for (const key of Object.keys(source as Record<string, unknown>)) {
+        if (!key.startsWith('$')) keys.add(key);
+      }
+    }
+  }
+  return [...keys];
+}
 
 export function CreateMission() {
   const navigate = useNavigate();
   const { usdcBalanceUnits } = useWalletStore();
-  const [formData, setFormData] = useState(DEFAULT_VALUES);
-  const [errors, setErrors] = useState<Partial<Record<keyof typeof DEFAULT_VALUES, string>>>({});
+
+  const [name, setName] = useState('Lagos City Intelligence Brief');
+  const [goal, setGoal] = useState(
+    'Prepare a concise city intelligence brief for Lagos using current weather and any available air-quality information. Purchase the relevant information from approved services, summarize the findings and provide a receipt for every paid resource.'
+  );
+  const [totalBudgetUsdc, setTotalBudgetUsdc] = useState('0.07');
+  const [maxPerRequestUsdc, setMaxPerRequestUsdc] = useState('0.03');
+  const [maxPurchases, setMaxPurchases] = useState(3);
+  const [expiryMinutes, setExpiryMinutes] = useState(30);
+  const [requireDomainApproval, setRequireDomainApproval] = useState(false);
+  const [note, setNote] = useState('');
+
+  const [catalog, setCatalog] = useState<DiscoveredService[]>([]);
+  const [catalogLoading, setCatalogLoading] = useState(true);
+  const [catalogError, setCatalogError] = useState<string | null>(null);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [selected, setSelected] = useState<Selection[]>([]);
+  const [searching, setSearching] = useState(false);
+
+  const [errors, setErrors] = useState<Record<string, string>>({});
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
-  
-  const maxBudgetUnits = usdcBalanceUnits;
-  const maxBudgetUsdc = formatUSDC(maxBudgetUnits);
-  
-  function handleChange<K extends keyof typeof formData>(key: K, value: any) {
-    setFormData(prev => ({ ...prev, [key]: value }));
-    setErrors(prev => ({ ...prev, [key]: undefined }));
+
+  const maxBudgetUsdc = formatUSDC(usdcBalanceUnits);
+
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        setCatalogLoading(true);
+        setCatalogError(null);
+        const result = await servicesApi.list();
+        if (!cancelled) setCatalog(result.services);
+      } catch (err) {
+        if (!cancelled) {
+          setCatalogError(err instanceof Error ? err.message : 'Failed to load marketplace');
+          setCatalog([]);
+        }
+      } finally {
+        if (!cancelled) setCatalogLoading(false);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const visibleServices = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return catalog;
+    return catalog.filter((s) =>
+      `${s.serviceKey} ${s.description} ${s.resourceUrl}`.toLowerCase().includes(q)
+    );
+  }, [catalog, searchQuery]);
+
+  async function runSearch() {
+    const q = searchQuery.trim();
+    if (!q) return;
+    try {
+      setSearching(true);
+      const result = await servicesApi.search(q);
+      setCatalog(result.services);
+    } catch (err) {
+      setCatalogError(err instanceof Error ? err.message : 'Search failed');
+    } finally {
+      setSearching(false);
+    }
   }
-  
+
+  function toggleService(service: DiscoveredService) {
+    setSelected((prev) => {
+      const existing = prev.find((s) => s.service.listingId === service.listingId && s.service.resourceUrl === service.resourceUrl);
+      if (existing) {
+        return prev.filter((s) => s !== existing);
+      }
+      return [...prev, { service, params: {} }];
+    });
+    setErrors((prev) => ({ ...prev, services: '' }));
+  }
+
+  function setParam(listingKey: string, key: string, value: string) {
+    setSelected((prev) =>
+      prev.map((s) =>
+        `${s.service.listingId}:${s.service.resourceUrl}` === listingKey
+          ? { ...s, params: { ...s.params, [key]: value } }
+          : s
+      )
+    );
+  }
+
   function validate(): boolean {
-    const newErrors: Partial<Record<keyof typeof DEFAULT_VALUES, string>> = {};
+    const newErrors: Record<string, string> = {};
     let valid = true;
-    
-    if (!formData.name.trim()) {
-      newErrors.name = 'Mission name is required';
-      valid = false;
-    }
-    
-    if (!formData.goal.trim() || formData.goal.length < 10) {
-      newErrors.goal = 'Research goal must be at least 10 characters';
-      valid = false;
-    }
-    
+
+    if (!name.trim()) newErrors.name = 'Mission name is required';
+    if (!goal.trim() || goal.length < 10) newErrors.goal = 'Goal must be at least 10 characters';
+
     let totalUnits = 0;
     let maxUnits = 0;
     try {
-      totalUnits = parseUSDC(formData.totalBudgetUsdc);
-      maxUnits = parseUSDC(formData.maxPerRequestUsdc);
+      totalUnits = parseUSDC(totalBudgetUsdc);
+      maxUnits = parseUSDC(maxPerRequestUsdc);
     } catch {
       newErrors.totalBudgetUsdc = 'Invalid amount format';
       valid = false;
     }
-    
-    if (totalUnits <= 0) {
-      newErrors.totalBudgetUsdc = 'Total budget must be positive';
+
+    if (totalUnits <= 0) newErrors.totalBudgetUsdc = 'Total budget must be positive';
+    if (maxUnits <= 0) newErrors.maxPerRequestUsdc = 'Per-request cap must be positive';
+    if (maxUnits > totalUnits) newErrors.maxPerRequestUsdc = 'Per-request cap cannot exceed total budget';
+    if (totalUnits > parseUSDC('1.00')) newErrors.totalBudgetUsdc = 'Total budget cannot exceed 1.00 USDC for MVP';
+    if (totalUnits > usdcBalanceUnits) newErrors.totalBudgetUsdc = `Total budget exceeds wallet balance (${maxBudgetUsdc} USDC)`;
+
+    if (maxPurchases < 1 || maxPurchases > 5) newErrors.maxPurchases = 'Max purchases must be 1-5';
+    if (expiryMinutes < 5 || expiryMinutes > 120) newErrors.expiryMinutes = 'Expiry must be 5-120 minutes';
+
+    if (selected.length === 0) {
+      newErrors.services = 'Select at least one service from the Bazaar';
       valid = false;
     }
-    
-    if (maxUnits <= 0) {
-      newErrors.maxPerRequestUsdc = 'Per-request cap must be positive';
-      valid = false;
+
+    // Per-request cap must cover every selected service's listed price.
+    for (const s of selected) {
+      if (s.service.priceUnits > maxUnits) {
+        newErrors.maxPerRequestUsdc = `Per-request cap is below the price of ${s.service.serviceKey}`;
+        valid = false;
+      }
     }
-    
-    if (maxUnits > totalUnits) {
-      newErrors.maxPerRequestUsdc = 'Per-request cap cannot exceed total budget';
-      valid = false;
-    }
-    
-    if (totalUnits > parseUSDC('1.00')) {
-      newErrors.totalBudgetUsdc = 'Total budget cannot exceed 1.00 USDC for MVP';
-      valid = false;
-    }
-    
-    if (totalUnits > maxBudgetUnits) {
-      newErrors.totalBudgetUsdc = `Total budget exceeds wallet balance (${maxBudgetUsdc} USDC)`;
-      valid = false;
-    }
-    
-    if (formData.maxArticles < 1 || formData.maxArticles > 2) {
-      newErrors.maxArticles = 'Maximum articles must be 1 or 2';
-      valid = false;
-    }
-    
-    if (formData.expiryMinutes < 5 || formData.expiryMinutes > 120) {
-      newErrors.expiryMinutes = 'Expiry must be between 5 and 120 minutes';
-      valid = false;
-    }
-    
-    if (formData.enabledServices.length === 0) {
-      newErrors.enabledServices = 'At least one service must be enabled';
-      valid = false;
-    }
-    
+
     setErrors(newErrors);
     return valid;
   }
-  
+
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     setSubmitError(null);
-    
     if (!validate()) return;
-    
+
     setSubmitting(true);
     try {
-      const result = await missionsApi.create(formData);
+      const result = await missionsApi.create({
+        name,
+        goal,
+        totalBudgetUsdc,
+        maxPerRequestUsdc,
+        maxPurchases,
+        expiryMinutes,
+        requireDomainApproval,
+        note: note || undefined,
+        services: selected.map((s) => ({
+          ...s.service,
+          params: Object.fromEntries(
+            Object.entries(s.params).filter(([, v]) => v.trim() !== '')
+          ),
+          maxCalls: 1,
+        })),
+      });
       navigate(`/missions/${result.missionId}/approval`);
     } catch (error) {
       setSubmitError(error instanceof Error ? error.message : 'Failed to create mission');
@@ -119,15 +207,11 @@ export function CreateMission() {
       setSubmitting(false);
     }
   }
-  
-  // Calculate expected plan
-  const expectedNewsCost = 0.01;
-  const expectedScrapeCost = 0.03;
-  const expectedTotal = expectedNewsCost + expectedScrapeCost * formData.maxArticles;
-  
+
+  const planTotal = selected.reduce((sum, s) => sum + s.service.priceUnits, 0);
+
   return (
     <div className="max-w-2xl mx-auto space-y-6">
-      {/* Header */}
       <div className="page-header flex-row flex-wrap gap-4">
         <div>
           <Link to="/missions" className="btn-ghost mb-4">
@@ -136,63 +220,44 @@ export function CreateMission() {
           </Link>
           <span className="page-eyebrow">WORKSPACE / MISSIONS</span>
           <h1 className="page-title">Create mission</h1>
-          <p className="page-subtitle">Define a research mission and its purchasing policy.</p>
+          <p className="page-subtitle">
+            Describe the task and the purchasing policy. Nothing is bought until you approve the plan.
+          </p>
         </div>
       </div>
-      
-      {/* Form */}
+
       <form onSubmit={handleSubmit} className="space-y-6">
-        {/* Basic Info */}
+        {/* Basic info */}
         <fieldset className="panel p-5 space-y-4">
-          <legend className="text-sm font-medium text-text-secondary mb-2">Basic Information</legend>
-          
+          <legend className="text-sm font-medium text-text-secondary mb-2">Task</legend>
           <div>
             <label htmlFor="name" className="label">Mission name</label>
             <input
               id="name"
               type="text"
               className={`input ${errors.name ? 'border-danger' : ''}`}
-              value={formData.name}
-              onChange={(e) => handleChange('name', e.target.value)}
-              placeholder="Technology Signal Brief"
+              value={name}
+              onChange={(e) => setName(e.target.value)}
             />
             {errors.name && <p className="text-xs text-danger mt-1">{errors.name}</p>}
           </div>
-          
           <div>
-            <label htmlFor="goal" className="label">Research goal</label>
+            <label htmlFor="goal" className="label">User instruction</label>
             <textarea
               id="goal"
               className={`textarea ${errors.goal ? 'border-danger' : ''}`}
-              value={formData.goal}
-              onChange={(e) => handleChange('goal', e.target.value)}
+              value={goal}
+              onChange={(e) => setGoal(e.target.value)}
               rows={4}
-              placeholder="Describe what the agent should research..."
+              placeholder="Describe what the agent should deliver..."
             />
             {errors.goal && <p className="text-xs text-danger mt-1">{errors.goal}</p>}
           </div>
-          
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <div>
-              <label htmlFor="category" className="label">Research category</label>
-              <select
-                id="category"
-                className="input"
-                value={formData.category}
-                onChange={(e) => handleChange('category', e.target.value as NewsCategory)}
-              >
-                {NEWS_CATEGORIES.map(cat => (
-                  <option key={cat} value={cat}>{cat.charAt(0).toUpperCase() + cat.slice(1)}</option>
-                ))}
-              </select>
-            </div>
-          </div>
         </fieldset>
-        
+
         {/* Budget */}
         <fieldset className="panel p-5 space-y-4">
           <legend className="text-sm font-medium text-text-secondary mb-2">Budget & Limits</legend>
-          
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
               <label htmlFor="totalBudget" className="label">Total budget (USDC)</label>
@@ -202,183 +267,247 @@ export function CreateMission() {
                   id="totalBudget"
                   type="text"
                   className={`input pl-7 ${errors.totalBudgetUsdc ? 'border-danger' : ''}`}
-                  value={formData.totalBudgetUsdc}
-                  onChange={(e) => handleChange('totalBudgetUsdc', e.target.value)}
-                  placeholder="0.07"
+                  value={totalBudgetUsdc}
+                  onChange={(e) => setTotalBudgetUsdc(e.target.value)}
                 />
               </div>
               {errors.totalBudgetUsdc && <p className="text-xs text-danger mt-1">{errors.totalBudgetUsdc}</p>}
               <p className="text-xs text-text-muted mt-1">Max: {maxBudgetUsdc} USDC (wallet balance)</p>
             </div>
-            
             <div>
-              <label htmlFor="maxPerRequest" className="label">Max per request (USDC)</label>
+              <label htmlFor="maxPerRequest" className="label">Max per purchase (USDC)</label>
               <div className="relative">
                 <span className="absolute left-3 top-1/2 -translate-y-1/2 text-text-muted">$</span>
                 <input
                   id="maxPerRequest"
                   type="text"
                   className={`input pl-7 ${errors.maxPerRequestUsdc ? 'border-danger' : ''}`}
-                  value={formData.maxPerRequestUsdc}
-                  onChange={(e) => handleChange('maxPerRequestUsdc', e.target.value)}
-                  placeholder="0.03"
+                  value={maxPerRequestUsdc}
+                  onChange={(e) => setMaxPerRequestUsdc(e.target.value)}
                 />
               </div>
               {errors.maxPerRequestUsdc && <p className="text-xs text-danger mt-1">{errors.maxPerRequestUsdc}</p>}
             </div>
           </div>
-          
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
-              <label htmlFor="maxArticles" className="label">Max articles to extract</label>
-              <select
-                id="maxArticles"
-                className={`input ${errors.maxArticles ? 'border-danger' : ''}`}
-                value={formData.maxArticles}
-                onChange={(e) => handleChange('maxArticles', parseInt(e.target.value))}
-              >
-                <option value={1}>1</option>
-                <option value={2}>2</option>
-              </select>
-              {errors.maxArticles && <p className="text-xs text-danger mt-1">{errors.maxArticles}</p>}
+              <label htmlFor="maxPurchases" className="label">Max purchases this mission</label>
+              <input
+                id="maxPurchases"
+                type="number"
+                min={1}
+                max={5}
+                className={`input ${errors.maxPurchases ? 'border-danger' : ''}`}
+                value={maxPurchases}
+                onChange={(e) => setMaxPurchases(parseInt(e.target.value, 10) || 0)}
+              />
+              {errors.maxPurchases && <p className="text-xs text-danger mt-1">{errors.maxPurchases}</p>}
+              <p className="text-xs text-text-muted mt-1">
+                When the budget or this cap is reached, further payments are denied before signing.
+              </p>
             </div>
-            
             <div>
               <label htmlFor="expiryMinutes" className="label">Mission expiry (minutes)</label>
               <input
                 id="expiryMinutes"
                 type="number"
-                className={`input ${errors.expiryMinutes ? 'border-danger' : ''}`}
-                value={formData.expiryMinutes}
-                onChange={(e) => handleChange('expiryMinutes', parseInt(e.target.value))}
                 min={5}
                 max={120}
+                className={`input ${errors.expiryMinutes ? 'border-danger' : ''}`}
+                value={expiryMinutes}
+                onChange={(e) => setExpiryMinutes(parseInt(e.target.value, 10) || 0)}
               />
               {errors.expiryMinutes && <p className="text-xs text-danger mt-1">{errors.expiryMinutes}</p>}
             </div>
           </div>
         </fieldset>
-        
-        {/* Services */}
+
+        {/* Service selection from live Bazaar */}
         <fieldset className="panel p-5 space-y-4">
-          <legend className="text-sm font-medium text-text-secondary mb-2">Approved Services</legend>
-          
-          <div className="space-y-3">
-            <label className="flex items-center gap-3 cursor-pointer">
+          <legend className="text-sm font-medium text-text-secondary mb-2">
+            Select services (Rail402 Bazaar, Stellar Testnet)
+          </legend>
+
+          <div className="flex gap-2">
+            <div className="relative flex-1">
+              <Search className="w-4 h-4 text-text-muted absolute left-3 top-1/2 -translate-y-1/2" />
               <input
-                type="checkbox"
-                className="w-4 h-4 accent-accent border-border bg-surface-raised rounded-control"
-                checked={formData.enabledServices.includes('news')}
-                onChange={(e) => handleChange('enabledServices', 
-                  e.target.checked 
-                    ? [...formData.enabledServices, 'news'] 
-                    : formData.enabledServices.filter(s => s !== 'news')
-                )}
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    runSearch();
+                  }
+                }}
+                placeholder="Search the Bazaar…"
+                className="input pl-9"
+                aria-label="Search marketplace"
               />
-              <div className="flex-1">
-                <p className="font-medium text-text">Technology News API</p>
-                <p className="text-sm text-text-secondary">GET /testnet/news/tech — $0.01 USDC per request</p>
-              </div>
-            </label>
-            
-            <label className="flex items-center gap-3 cursor-pointer">
-              <input
-                type="checkbox"
-                className="w-4 h-4 accent-accent border-border bg-surface-raised rounded-control"
-                checked={formData.enabledServices.includes('scrape')}
-                onChange={(e) => handleChange('enabledServices', 
-                  e.target.checked 
-                    ? [...formData.enabledServices, 'scrape'] 
-                    : formData.enabledServices.filter(s => s !== 'scrape')
-                )}
-              />
-              <div className="flex-1">
-                <p className="font-medium text-text">Public-page Extraction</p>
-                <p className="text-sm text-text-secondary">POST /testnet/scrape/extract — $0.03 USDC per request</p>
-              </div>
-            </label>
+            </div>
+            <button type="button" onClick={runSearch} disabled={searching} className="btn-ghost">
+              {searching ? <Loader2 className="w-4 h-4 animate-spin" /> : 'Search'}
+            </button>
           </div>
-          
-          {errors.enabledServices && (
-            <p className="text-xs text-danger">{errors.enabledServices}</p>
+
+          {catalogLoading ? (
+            <div className="skeleton h-40" />
+          ) : catalogError ? (
+            <div className="p-4 border border-warning/30 bg-warning/5 rounded-control text-sm text-text-secondary">
+              Marketplace unavailable: {catalogError}. You can retry from the Services page.
+            </div>
+          ) : visibleServices.length === 0 ? (
+            <p className="text-sm text-text-secondary">
+              No Testnet listings match. OrbitGuard never invents services.
+            </p>
+          ) : (
+            <div className="space-y-3">
+              {visibleServices.map((service) => {
+                const listingKey = `${service.listingId}:${service.resourceUrl}`;
+                const isSelected = selected.some((s) => `${s.service.listingId}:${s.service.resourceUrl}` === listingKey);
+                const keys = paramKeys(service);
+                const sel = selected.find((s) => `${s.service.listingId}:${s.service.resourceUrl}` === listingKey);
+                return (
+                  <div
+                    key={listingKey}
+                    className={`rounded-control border p-3 ${isSelected ? 'border-accent/40 bg-accent/5' : 'border-border'}`}
+                  >
+                    <label className="flex items-start gap-3 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        className="w-4 h-4 mt-0.5 accent-accent border-border bg-surface-raised rounded-control"
+                        checked={isSelected}
+                        onChange={() => toggleService(service)}
+                      />
+                      <div className="flex-1 min-w-0">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-mono text-sm text-text">{service.serviceKey}</span>
+                          {service.trust === 'domain_verified' && (
+                            <span className="badge badge-success">domain verified</span>
+                          )}
+                          {service.trust === 'origin_verified' && (
+                            <span className="badge badge-info">origin verified</span>
+                          )}
+                          {service.trust === 'settled' && (
+                            <span className="badge badge-warning">settled only — needs explicit approval</span>
+                          )}
+                        </div>
+                        <p className="text-sm text-text-secondary mt-0.5">{service.description}</p>
+                        <p className="text-xs text-text-muted mt-1 font-mono">
+                          {formatUSDC(service.priceUnits)} USDC · {service.method} ·{' '}
+                          {new URL(service.resourceUrl).host} · {service.settlements.toLocaleString()} settlements
+                        </p>
+                      </div>
+                    </label>
+
+                    {isSelected && keys.length > 0 && (
+                      <div className="mt-3 pl-7 grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        {keys.map((key) => (
+                          <div key={key}>
+                            <label htmlFor={`${listingKey}:${key}`} className="label text-xs">
+                              {key}
+                            </label>
+                            <input
+                              id={`${listingKey}:${key}`}
+                              className="input"
+                              value={sel?.params[key] ?? ''}
+                              onChange={(e) => setParam(listingKey, key, e.target.value)}
+                              placeholder={key === 'city' ? 'Lagos' : ''}
+                            />
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
           )}
+
+          {errors.services && <p className="text-xs text-danger">{errors.services}</p>}
         </fieldset>
-        
-        {/* Domain Approval */}
+
+        {/* Domain approval */}
         <fieldset className="panel p-5 space-y-4">
           <legend className="text-sm font-medium text-text-secondary mb-2">Domain Approval</legend>
-          
           <label className="flex items-start gap-3 cursor-pointer">
             <input
               type="checkbox"
               className="w-4 h-4 mt-0.5 accent-accent border-border bg-surface-raised rounded-control"
-              checked={formData.requireDomainApproval}
-              onChange={(e) => handleChange('requireDomainApproval', e.target.checked)}
+              checked={requireDomainApproval}
+              onChange={(e) => setRequireDomainApproval(e.target.checked)}
             />
             <div>
-              <p className="font-medium text-text">Review and approve article domains before extraction</p>
-              <p className="text-sm text-text-secondary">When enabled, the agent will pause after fetching headlines and wait for your approval before scraping article content.</p>
+              <p className="font-medium text-text">Require per-URL domain approval</p>
+              <p className="text-sm text-text-secondary">
+                For services that fetch owner-supplied URLs, the agent pauses until you approve each
+                destination domain. Marketplace API calls do not fetch arbitrary URLs.
+              </p>
             </div>
           </label>
         </fieldset>
-        
-        {/* Optional Note */}
+
+        {/* Optional note */}
         <fieldset className="panel p-5 space-y-4">
           <legend className="text-sm font-medium text-text-secondary mb-2">Optional Note</legend>
-          
           <div>
             <label htmlFor="note" className="label">Owner instruction</label>
             <textarea
               id="note"
               className="textarea"
-              value={formData.note}
-              onChange={(e) => handleChange('note', e.target.value)}
+              value={note}
+              onChange={(e) => setNote(e.target.value)}
               rows={2}
-              placeholder="Any special instructions for the agent..."
               maxLength={500}
+              placeholder="Any special instructions for the agent..."
             />
-            <p className="text-xs text-text-muted mt-1">{formData.note.length}/500</p>
+            <p className="text-xs text-text-muted mt-1">{note.length}/500</p>
           </div>
         </fieldset>
-        
-        {/* Plan Preview */}
+
+        {/* Plan preview */}
         <div className="panel p-5 space-y-3 border-accent/30 bg-accent/5">
           <div className="flex items-center gap-2 text-accent">
-            <Info className="w-5 h-5" />
-            <span className="font-medium">Expected Purchase Plan</span>
+            <ShieldCheck className="w-5 h-5" />
+            <span className="font-medium">Purchase plan preview</span>
           </div>
-          <div className="space-y-1 text-sm">
-            <div className="flex justify-between">
-              <span className="text-text-secondary">1 News request</span>
-              <span className="tabular-nums text-text">~$0.01 USDC</span>
+          {selected.length === 0 ? (
+            <p className="text-sm text-text-secondary">Select services above to preview the plan.</p>
+          ) : (
+            <div className="space-y-1 text-sm">
+              {selected.map((s) => (
+                <div key={`${s.service.listingId}:${s.service.resourceUrl}`} className="flex justify-between gap-4">
+                  <span className="text-text-secondary truncate">
+                    1× {s.service.serviceKey}{' '}
+                    {Object.entries(s.params).filter(([, v]) => v.trim()).length > 0 && (
+                      <span className="text-text-muted">
+                        ({Object.entries(s.params).filter(([, v]) => v.trim()).map(([k, v]) => `${k}=${v}`).join(', ')})
+                      </span>
+                    )}
+                  </span>
+                  <span className="tabular-nums text-text shrink-0">{formatUSDC(s.service.priceUnits)} USDC</span>
+                </div>
+              ))}
+              <div className="flex justify-between border-t border-accent/30 pt-2 font-medium">
+                <span className="text-text">Listed total (max {maxPurchases} purchases)</span>
+                <span className="tabular-nums text-text">{formatUSDC(planTotal)} USDC listed</span>
+              </div>
+              <p className="text-xs text-text-muted flex items-start gap-1">
+                <Info className="w-3 h-3 mt-0.5 shrink-0" />
+                Listed prices come from the Bazaar. The authoritative amount is always the seller's live
+                x402 challenge, re-validated by OrbitGuard policy before signing.
+              </p>
             </div>
-            <div className="flex justify-between">
-              <span className="text-text-secondary">Up to {formData.maxArticles} Article extractions</span>
-              <span className="tabular-nums text-text">~${(expectedScrapeCost * formData.maxArticles).toFixed(2)} USDC</span>
-            </div>
-            <div className="flex justify-between border-t border-accent/30 pt-2 font-medium">
-              <span className="text-text">Estimated maximum</span>
-              <span className="tabular-nums text-text">${expectedTotal.toFixed(2)} USDC</span>
-            </div>
-            <p className="text-xs text-text-muted">Based on current published catalogue prices. Actual x402 quotes are revalidated at runtime.</p>
-          </div>
+          )}
         </div>
-        
+
         {/* Submit */}
         <div className="flex gap-3 pt-4">
-          <button
-            type="button"
-            onClick={() => navigate(-1)}
-            className="btn-secondary flex-1"
-          >
+          <button type="button" onClick={() => navigate(-1)} className="btn-secondary flex-1">
             <ArrowLeft className="w-4 h-4" />
             Cancel
           </button>
-          <button
-            type="submit"
-            disabled={submitting}
-            className="btn-primary flex-1"
-          >
+          <button type="submit" disabled={submitting} className="btn-primary flex-1">
             {submitting ? (
               <>
                 <Loader2 className="w-4 h-4 animate-spin" />
@@ -392,7 +521,7 @@ export function CreateMission() {
             )}
           </button>
         </div>
-        
+
         {submitError && (
           <div className="panel p-4 border-danger/30 bg-danger/5">
             <div className="flex items-center gap-2 text-danger">

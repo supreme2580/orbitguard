@@ -20,11 +20,11 @@ const paymentStatusConfig: Record<PaymentStatus, { label: string; color: string 
   QUOTED: { label: 'Quoted', color: 'badge-neutral' },
   RESERVED: { label: 'Reserved', color: 'badge-warning' },
   SIGNING: { label: 'Signing', color: 'badge-info' },
-  SETTLING: { label: 'Settling', color: 'badge-info' },
+  SETTLING: { label: 'Settling', color: 'badge-settling' },
   SETTLED: { label: 'Settled', color: 'badge-success' },
   FAILED: { label: 'Failed', color: 'badge-danger' },
-  UNCERTAIN: { label: 'Uncertain', color: 'badge-warning' },
-  DENIED: { label: 'Denied', color: 'badge-danger' },
+  UNCERTAIN: { label: 'Uncertain', color: 'badge-uncertain' },
+  DENIED: { label: 'Denied', color: 'badge-denied' },
 };
 
 export function MissionDetail() {
@@ -241,43 +241,88 @@ export function MissionDetail() {
           </div>
           <div className="flex items-center gap-2 text-text-secondary">
             <FileText className="w-4 h-4" />
-            <span>Max articles: {mission.maxArticles}</span>
+            <span>Max purchases: {mission.maxPurchases}</span>
           </div>
         </div>
       </div>
       
       {/* Workflow */}
       <div className="panel p-5 space-y-4">
-        <h3 className="font-medium text-text mb-2">Mission Workflow</h3>
+        <h3 className="font-medium text-text mb-2">Procurement workflow</h3>
         <div className="space-y-2">
-          {[
-            { key: 'news', label: 'Purchase news feed', status: mission.paymentAttempts?.some((p: any) => p.serviceKey === 'news' && p.status === 'SETTLED') ? 'Paid' : mission.status === 'RUNNING' || mission.status === 'COMPLETED' ? 'In progress' : 'Waiting' },
-            { key: 'headlines', label: 'Review headline results', status: mission.paymentAttempts?.some((p: any) => p.serviceKey === 'news' && p.status === 'SETTLED') ? 'Done' : 'Waiting' },
-            { key: 'approval', label: 'Approve article sources', status: mission.status === 'AWAITING_SOURCE_APPROVAL' ? 'Needs review' : mission.status === 'RUNNING' || mission.status === 'COMPLETED' ? 'Done' : 'Waiting' },
-            { key: 'scrape', label: 'Purchase article extraction', status: mission.paymentAttempts?.some((p: any) => p.serviceKey === 'scrape' && p.status === 'SETTLED') ? `Paid (${mission.paymentAttempts.filter((p: any) => p.serviceKey === 'scrape' && p.status === 'SETTLED').length}/${mission.maxArticles})` : 'Waiting' },
-            { key: 'report', label: 'Prepare research brief', status: mission.report ? 'Done' : 'Waiting' },
-            { key: 'receipts', label: 'Complete and reconcile receipts', status: mission.status === 'COMPLETED' ? 'Done' : 'Waiting' },
-          ].map((step, i) => (
-            <div key={step.key} className="flex items-center gap-3 p-3 bg-surface-raised rounded-control">
-              <div className={`w-8 h-8 rounded-full flex items-center justify-center flex-shrink-0 ${
-                step.status === 'Done' || step.status === 'Paid' ? 'bg-success/20 text-success' :
-                step.status === 'In progress' || step.status === 'Needs review' ? 'bg-accent/20 text-accent' :
-                'bg-border text-text-muted'
-              }`}>
-                {step.status === 'Done' || step.status === 'Paid' ? (
-                  <CheckCircle className="w-4 h-4" />
-                ) : step.status === 'In progress' || step.status === 'Needs review' ? (
-                  <Loader2 className="w-4 h-4 animate-spin" />
-                ) : (
-                  <span className="text-xs font-medium">{i + 1}</span>
-                )}
+          {(() => {
+            const services: any[] = mission.services ?? [];
+            const attempts: any[] = mission.paymentAttempts ?? [];
+            const settledFor = (key: string) =>
+              attempts.filter((p) => p.serviceKey === key && p.status === 'SETTLED').length;
+            const steps = [
+              {
+                key: 'approval',
+                label: 'Owner approved the purchase plan',
+                status:
+                  mission.status === 'APPROVED' ||
+                  mission.status === 'RUNNING' ||
+                  mission.status === 'COMPLETED'
+                    ? 'Done'
+                    : mission.status === 'DRAFT'
+                      ? 'Needs review'
+                      : 'Waiting',
+              },
+              ...services.map((s: any) => {
+                const settled = settledFor(s.serviceKey);
+                const attempted = attempts.some((p) => p.serviceKey === s.serviceKey);
+                return {
+                  key: s.serviceKey,
+                  label: `Purchase ${s.serviceKey} (${s.httpMethod} ${new URL(s.routeTemplate).host})`,
+                  status:
+                    settled > 0
+                      ? `Paid (${settled}/${s.maxCalls})`
+                      : attempts.some((p) => p.serviceKey === s.serviceKey && p.status === 'DENIED')
+                        ? 'Denied by policy'
+                        : mission.status === 'RUNNING'
+                          ? 'In progress'
+                          : attempted
+                            ? 'Needs review'
+                            : 'Waiting',
+                };
+              }),
+              {
+                key: 'report',
+                label: 'Prepare deliverable report',
+                status: mission.report ? 'Done' : mission.status === 'COMPLETED' ? 'Done' : 'Waiting',
+              },
+              {
+                key: 'receipts',
+                label: 'Itemized receipts with on-chain evidence',
+                status:
+                  attempts.some((p) => p.status === 'SETTLED') && mission.report
+                    ? 'Done'
+                    : 'Waiting',
+              },
+            ];
+            return steps.map((step: any, i: number) => (
+              <div key={step.key} className="flex items-center gap-3 p-3 bg-surface-raised rounded-control">
+                <div className={`w-8 h-8 rounded-full flex items-center justify-center flex-shrink-0 ${
+                  step.status === 'Done' || step.status.startsWith('Paid') ? 'bg-success/20 text-success' :
+                  step.status === 'In progress' || step.status === 'Needs review' ? 'bg-accent/20 text-accent' :
+                  step.status === 'Denied by policy' ? 'bg-danger/20 text-danger' :
+                  'bg-border text-text-muted'
+                }`}>
+                  {step.status === 'Done' || step.status.startsWith('Paid') ? (
+                    <CheckCircle className="w-4 h-4" />
+                  ) : step.status === 'In progress' ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <span className="text-xs font-medium">{i + 1}</span>
+                  )}
+                </div>
+                <div className="flex-1">
+                  <p className="font-medium text-text">{step.label}</p>
+                  <p className="text-xs text-text-secondary">{step.status}</p>
+                </div>
               </div>
-              <div className="flex-1">
-                <p className="font-medium text-text">{step.label}</p>
-                <p className="text-xs text-text-secondary">{step.status}</p>
-              </div>
-            </div>
-          ))}
+            ));
+          })()}
         </div>
       </div>
       
@@ -305,7 +350,7 @@ export function MissionDetail() {
                   const pConfig = paymentStatusConfig[p.status as PaymentStatus] || paymentStatusConfig.QUOTED;
                   return (
                     <tr key={p.id}>
-                      <td className="font-medium text-text">{p.serviceKey === 'news' ? 'News API' : 'Scrape'}</td>
+                      <td className="font-mono text-sm font-medium text-text">{p.serviceKey}</td>
                       <td className="text-sm font-mono text-text-secondary">{p.httpMethod} {p.route}</td>
                       <td className="tabular-nums text-text">{formatUSDC(p.amountUnits)}</td>
                       <td><span className={`badge ${pConfig.color}`}>{pConfig.label}</span></td>

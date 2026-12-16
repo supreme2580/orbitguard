@@ -8,11 +8,11 @@ const paymentStatusConfig: Record<PaymentStatus, { label: string; color: string 
   QUOTED: { label: 'Quoted', color: 'badge-neutral' },
   RESERVED: { label: 'Reserved', color: 'badge-warning' },
   SIGNING: { label: 'Signing', color: 'badge-info' },
-  SETTLING: { label: 'Settling', color: 'badge-info' },
+  SETTLING: { label: 'Settling', color: 'badge-settling' },
   SETTLED: { label: 'Settled', color: 'badge-success' },
   FAILED: { label: 'Failed', color: 'badge-danger' },
-  UNCERTAIN: { label: 'Uncertain', color: 'badge-warning' },
-  DENIED: { label: 'Denied', color: 'badge-danger' },
+  UNCERTAIN: { label: 'Uncertain', color: 'badge-uncertain' },
+  DENIED: { label: 'Denied', color: 'badge-denied' },
 };
 
 export function ActivityPage() {
@@ -114,11 +114,13 @@ export function ActivityPage() {
               <option value="ERROR">Error</option>
               <option value="PENDING">Pending</option>
             </select>
-            <select className="input w-[180px]" value={filters.service} onChange={(e) => handleFilterChange('service', e.target.value)}>
-              <option value="">All Services</option>
-              <option value="news">News</option>
-              <option value="scrape">Scrape</option>
-            </select>
+            <input
+              type="text"
+              className="input w-[180px]"
+              placeholder="Filter by service…"
+              value={filters.service}
+              onChange={(e) => handleFilterChange('service', e.target.value)}
+            />
           </div>
           <div className="flex gap-2">
             <input type="date" className="input w-[160px]" value={filters.fromDate} onChange={(e) => handleFilterChange('fromDate', e.target.value)} />

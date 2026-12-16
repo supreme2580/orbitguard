@@ -156,6 +156,20 @@
     @apply badge bg-surface-raised text-text-secondary border border-border;
   }
   
+  /* Dashed-border payment states: not-final (in flight) or refused pre-signing.
+     Solid borders mark final or actively-progressing states. */
+  .badge-settling {
+    @apply badge text-accent border border-dashed border-accent/40;
+  }
+  
+  .badge-uncertain {
+    @apply badge text-warning border border-dashed border-warning/50;
+  }
+  
+  .badge-denied {
+    @apply badge text-danger border border-dashed border-danger/50;
+  }
+  
   .badge-info {
     @apply badge bg-accent/20 text-accent border border-accent/30;
   }
