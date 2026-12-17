@@ -48,8 +48,9 @@ export function CreateMission() {
   const [goal, setGoal] = useState(
     'Prepare a concise city intelligence brief for Lagos using current weather and any available air-quality information. Purchase the relevant information from approved services, summarize the findings and provide a receipt for every paid resource.'
   );
-  const [totalBudgetUsdc, setTotalBudgetUsdc] = useState('0.07');
-  const [maxPerRequestUsdc, setMaxPerRequestUsdc] = useState('0.03');
+  // Defaults sized to the live Rail402 demo catalog (weather/air_quality ~0.001 USDC each).
+  const [totalBudgetUsdc, setTotalBudgetUsdc] = useState('0.01');
+  const [maxPerRequestUsdc, setMaxPerRequestUsdc] = useState('0.005');
   const [maxPurchases, setMaxPurchases] = useState(3);
   const [expiryMinutes, setExpiryMinutes] = useState(30);
   const [requireDomainApproval, setRequireDomainApproval] = useState(false);
