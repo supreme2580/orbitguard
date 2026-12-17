@@ -25,8 +25,10 @@ export default defineConfig({
       use: { ...devices['iPhone 12'] },
     },
   ],
+  // E2E tests mock every /api route, so only the Vite app is needed. Starting
+  // the API would require a Testnet secret and is unnecessary for browser tests.
   webServer: {
-    command: 'pnpm dev',
+    command: 'pnpm --filter @orbitguard/web dev',
     url: 'http://localhost:5173',
     reuseExistingServer: !process.env.CI,
     timeout: 120000,

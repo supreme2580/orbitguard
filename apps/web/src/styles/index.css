@@ -176,19 +176,19 @@
   
   /* Layout */
   .sidebar {
-    @apply fixed left-0 top-0 h-full w-sidebar bg-surface border-r border-border flex flex-col z-40;
+    @apply fixed left-0 top-0 h-full w-[min(84vw,224px)] bg-surface border-r border-border flex flex-col z-50 lg:w-sidebar;
   }
   
   .header {
-    @apply fixed left-sidebar top-0 right-0 h-header bg-surface/80 backdrop-blur-sm border-b border-border z-30 flex items-center justify-between px-6;
+    @apply fixed left-0 top-0 right-0 h-header bg-surface/80 backdrop-blur-sm border-b border-border z-30 flex items-center justify-between px-4 lg:left-sidebar lg:px-6;
   }
   
   .main-content {
-    @apply pt-header pl-sidebar min-h-screen;
+    @apply pt-header min-h-screen;
   }
   
   .page-container {
-    @apply max-w-[1320px] mx-auto p-6 space-y-6;
+    @apply max-w-[1320px] mx-auto p-4 sm:p-6 space-y-6;
   }
   
   /* Page header */

@@ -1,26 +1,49 @@
 # OrbitGuard — Agent Instructions
 
 ## Product Definition
-**OrbitGuard** is an AI procurement control plane for paid APIs and autonomous research tasks.
-It lets a person approve a research mission and a strict purchasing policy, then lets an AI agent autonomously buy approved data services with Stellar Testnet USDC and return a cited report with an auditable payment trail.
+**OrbitGuard** is an AI procurement control plane for autonomous research. A person approves one
+natural-language mission, a total Testnet USDC budget, and NVIDIA inference auth. **Nemotron 3 Ultra**
+discovers and chooses Rail402 services through real tool calls; OrbitGuard enforces payment policy and
+returns a cited report with an auditable payment trail.
 
 **Tagline:** Give agents a mission. Not a blank cheque.
 
 ## MVP Scope
 - Single-user Testnet workspace
-- Mission creation with budget, per-request cap, expiry, max articles
-- Human approval of purchase plan before execution
+- Create a mission with a prompt, total USDC budget, and expiry; the budget is the only user-facing
+  spending control
+- Human approval authorizes the budget and payment policy only — there is no purchase plan, service
+  selection, per-request cap, owner note, or per-domain ceremony
+- Nemotron runtime discovery and selection of Rail402 Bazaar services via typed tools
+  (`discover_available_services`, `inspect_service`, `purchase_service`)
 - Guarded x402 buyer client for Rail402 Bazaar services (Stellar Testnet, `exact` scheme)
-- Research agent: fetch headlines → select articles → extract → generate report
-- Itemized audit ledger with settlement evidence
-- Budget exhaustion demonstration (4th request denied)
+- Strict Zod tool-argument schemas: the model supplies only `serviceKey` and string parameters; URLs,
+  recipients, networks, assets, facilitators, and prices are backend-owned
+- Research report with tool calls, validated arguments, purchased/rejected resources, policy reasons,
+  receipts/tx references, budget/spend/remaining, limitations, and the model's explanation of gaps
+- Atomic, idempotent run claiming; live activity updates for model actions, policy decisions,
+  settlements, denials, and report availability
+- Honest terminal states: `RUNNING`, `COMPLETED`, `PARTIALLY_COMPLETED`, or `FAILED`
 - Dark, accessible, responsive frontend
+
+## Execution Rules
+- Always use real Nemotron function calling through `https://integrate.api.nvidia.com/v1` with
+  `nvidia/nemotron-3-ultra-550b-a55b`. There is no deterministic or extractive fallback and no silent
+  provider substitution. Surface provider errors to the user and mark the mission `FAILED`.
+- Denials are returned to the model as structured tool results. Useful partial work marks the mission
+  `PARTIALLY_COMPLETED`, never a falsely successful `COMPLETED`.
+- `settled`-trust listings are rejected before signing. The backend resolves listing metadata and
+  registers allowlist/recipient rows at purchase time.
+- `tryStartMission()` claims `APPROVED → RUNNING` atomically; double-clicks and concurrent requests
+  receive the same idempotent run response.
+- Do not add a model-supplied `payTo`, URL, network, asset, facilitator, or price. Unknown fields,
+  unknown tools, and non-string parameters fail as `INVALID_TOOL_ARGUMENTS` before executor invocation.
 
 ## Design Thesis
 **OrbitGuard should feel like a precision operations console for controlling autonomous purchasing: calm, tactile, technical, trustworthy, minimal, and quietly confident.**
 
 ### Strict Anti-Generic UI Rules
-- **Dark mode only** — tokens in `src/styles/index.css`
+- **Dark mode only** — tokens in `apps/web/src/styles/index.css`
 - **No cards by default** — use panels, tables, dividers
 - **No purple gradients, glassmorphism, glowing orbs, neon borders**
 - **No fake metrics, fake activity, fake transaction hashes, fake balances**
@@ -49,7 +72,7 @@ await paymentClient.fetch(url);
 
 ### 2. Policy Checked BEFORE Signer Invocation
 The `checkPaymentPolicy()` function in `services/x402/index.ts` runs **before** any signing.
-If policy fails, `PolicyDeniedError` is thrown and signer is **never called**.
+If policy fails, `PolicyDeniedError` is thrown and the signer is **never called**.
 
 ### 3. Browser Code Never Imports Payment Signer
 - `createEd25519Signer` only in Node backend (`services/x402/index.ts`)
@@ -57,16 +80,18 @@ If policy fails, `PolicyDeniedError` is thrown and signer is **never called**.
 - No secret keys in `VITE_*` variables, localStorage, or browser bundles
 
 ### 4. Secrets Server-Side Only
-- `STELLAR_SECRET_KEY` in `.env` (gitignored)
-- `.env` permissions 600
-- Never logged, printed, or included in error responses
+- `STELLAR_SECRET_KEY` in `.env` (gitignored, mode 600)
+- `LLM_API_KEY`, when configured as a server default, is also server-side only
+- A user-supplied NVIDIA key stays in tab-scoped `sessionStorage`; it is excluded from mission
+  creation, never returned by an API, and redacted if an upstream error quotes it
+- Never log, print, persist raw `reasoning_content`, or include secret material in error responses
 
 ## Required Test Commands
 ```bash
 pnpm lint          # All packages
 pnpm typecheck     # All packages
 pnpm test          # Unit tests (no network)
-pnpm test:e2e      # Playwright browser tests
+pnpm test:e2e      # Playwright browser tests (mocked API, no payments)
 pnpm build         # Production build
 pnpm check         # lint + typecheck + test + build
 pnpm test:testnet  # Live Testnet integration (opt-in, requires ENABLE_TESTNET_SPEND=true)

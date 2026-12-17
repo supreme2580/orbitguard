@@ -108,8 +108,10 @@ export async function healthRoutes(app: FastifyInstance) {
       });
     } catch (error) {
       const errMsg = error instanceof Error ? error.message : 'Unknown error';
+      // Never echo a supplied key back, even if an upstream error quotes it.
+      const safeMessage = errMsg.split(apiKey).join('[REDACTED]').slice(0, 300);
       return reply.code(400).send({
-        error: { code: 'INVALID_KEY', message: `API key validation failed: ${errMsg}`, recoverable: true },
+        error: { code: 'INVALID_KEY', message: `API key validation failed: ${safeMessage}`, recoverable: true },
       });
     }
   });

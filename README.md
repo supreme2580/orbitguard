@@ -2,11 +2,11 @@
 
 **Give agents a mission. Not a blank cheque.**
 
-OrbitGuard is an AI procurement control plane that lets people delegate tasks to autonomous agents,
-approve the services those agents may purchase, enforce spending limits before signing, and verify
-every purchase on Stellar. A person defines a research mission and a strict purchasing policy; an
-AI agent then buys approved data services with **Stellar Testnet USDC** via the **x402** protocol
-and returns a cited deliverable with an itemized, on-chain-verifiable payment trail.
+OrbitGuard is an AI procurement control plane that lets a person approve a natural-language research
+mission and a total USDC budget. **Nemotron 3 Ultra** discovers and chooses Rail402 services through
+real tool calls; OrbitGuard enforces payment policy before signing and returns a cited report with an
+auditable payment trail. No purchase plan, service selection, or per-request cap is exposed to the
+owner — the budget is the spending control, and the model has no payment authority.
 
 > **Stellar Hacks — Full Orbit 2026.** Testnet only. No real funds, ever.
 
@@ -25,39 +25,43 @@ with receipts a skeptic can verify.
 
 ## The solution
 
-1. **Mission** — the owner writes the task and the policy: total budget, per-purchase cap, purchase
-   count limit, expiry, and the exact marketplace services the agent may buy.
-2. **Approval** — nothing is purchased until the owner reviews the purchase plan (services, sellers,
-   listed prices, trust levels, caps) and approves it.
-3. **Controlled execution** — the agent purchases only through OrbitGuard's guarded x402 client.
-   Every seller challenge is validated by policy *before the Stellar signer is invoked*.
-4. **Deliverable + receipts** — the agent returns a readable report; OrbitGuard returns itemized
-   receipts whose settlement transactions anyone can verify on Stellar Testnet.
+1. **Mission** — the owner writes the task, a total Testnet USDC budget, and an expiry. That is the
+   entire user-facing spending configuration.
+2. **Approval** — nothing runs until the owner authorizes the budget and OrbitGuard's payment policy.
+   Approval is not a fixed purchase plan and does not approve a seller list.
+3. **Agentic execution** — Nemotron calls `discover_available_services`, `inspect_service`, and
+   `purchase_service`. It supplies only a `serviceKey` and string parameters; OrbitGuard resolves the
+   URL, recipient, network, asset, scheme, and authoritative amount from backend discovery and the
+   live x402 challenge.
+4. **Controlled payment** — every purchase goes through the guarded x402 client. Policy runs *before
+   the Stellar signer is invoked*; denials and uncertain settlements are never retried by the model.
+5. **Deliverable + receipts** — the report records tool calls, validated arguments, purchased and
+   rejected resources, policy reasons, budget/spend/remaining, receipts/tx references, limitations,
+   and the model's own explanation of gaps.
 
 ## How it works
 
 ```
-Owner ──creates mission──▶ OrbitGuard API ──discovers──▶ Rail402 Bazaar (stellar:testnet)
-  │                            │                              │
-  │ approves plan              │  live listings (trust,       │
-  ▼                            │  price, seller, payTo)       │
-Owner approval activates       │                              │
-the policy: service allowlist, │                              │
-seller recipients, caps        ▼                              │
-                          Agent purchases ──HTTP──▶ Seller ──402 + x402 challenge
-                              │                        │
-                              │   ┌────────────────────┘
-                              ▼   ▼
-                     ┌─────────────────────┐
-                     │ OrbitGuard policy   │  mission status/expiry · exact origin ·
-                     │ gate (pre-signing)  │  network=stellar:testnet · scheme=exact ·
-                     │                     │  USDC SAC · approved recipient · atomic
-                     │                     │  amount · caps · budget · trust · counts
-                     └────────────────────┘
-                       DENIED ─▶ no signing, no payment, audit ledger entry
-                       ALLOWED ─▶ atomic budget reservation ─▶ Stellar signing (server-side key)
-                                    ─▶ PAYMENT-SIGNATURE ─▶ seller/facilitator settles
-                                    ─▶ PAYMENT-RESPONSE ─▶ Horizon verification ─▶ SETTLED
+Owner ──prompt + total budget──▶ OrbitGuard API
+  │
+  ├─approves budget/policy only (no plan, no seller list, no per-request cap)
+  ▼
+Run ──▶ Nemotron tool loop: discover → inspect → purchase
+          │ model supplies only serviceKey + string parameters
+          ▼
+Backend discovery resolves URL · payTo · asset · network · scheme · listed price
+          ▼
+Seller returns live x402 challenge (HTTP header or MCP _meta)
+          ▼
+┌──────────────────────────────────────────────────────────┐
+│ OrbitGuard pre-sign policy gate                          │
+│ mission status/expiry · exact origin · stellar:testnet ·  │
+│ exact scheme · USDC SAC · approved recipient · atomic     │
+│ amount from challenge · remaining total budget · trust    │
+└──────────────────────────────────────────────────────────┘
+  DENIED → no signature, structured denial returned to model, audit entry
+  ALLOWED → atomic reservation → server-side sign → facilitator settle
+          → PAYMENT-RESPONSE → Horizon confirmation → SETTLED
 ```
 
 ## Why Stellar
@@ -87,7 +91,8 @@ Bazaar**:
   sponsors the network fee. x402 v2, `exact` scheme, Circle Testnet USDC SAC
   `CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA`.
 - **Trust:** Bazaar trust levels (`settled`, `origin_verified`, `domain_verified`) are displayed
-  verbatim; `settled`-only listings require explicit owner approval.
+  verbatim in the optional read-only reference panel. `settled`-only listings are rejected by the
+  backend before signing; there is no owner checkbox in the user flow.
 
 Official docs: [rail402.dev](https://rail402.dev/) · [docs.rail402.dev](https://docs.rail402.dev/) ·
 buyer quickstart · Bazaar discovery/search pages. The migration did **not** weaken OrbitGuard's
@@ -109,13 +114,18 @@ Rail402 lives only in the marketplace adapter
   `FAILED`, `UNCERTAIN`). Reservations are atomic and idempotent inside `BEGIN IMMEDIATE`
   transactions, serialized process-wide so concurrent purchases cannot overspend. Pre-sign failures
   release the reservation; post-sign ambiguity marks `UNCERTAIN` and retains it — never auto-retried.
-- **Recipient approval & allowlisting.** Sellers are approved per mission as exact
-  `(origin, payTo)` pairs at approval time. A marketplace listing alone never approves a recipient.
-  Origin checks are exact-URL-origin comparisons (prefix spoofing rejected); paid requests use
-  `redirect: 'error'`.
-- **Secrets.** The Ed25519 signing key lives only in the gitignored server `.env` (mode 600). The
-  browser receives public addresses and balances only. No secret material in bundles, logs or
-  error responses.
+- **Model has no payment authority.** Nemotron receives bounded tool schemas, mission metadata, and
+  a budget snapshot only. Strict Zod validation rejects smuggled URLs, recipients, networks, assets,
+  or prices before any tool reaches the backend. The model never sees the signing key or signer.
+- **Recipient approval & allowlisting.** Backend discovery resolves a listing at purchase time;
+  OrbitGuard then registers the exact allowlist row and `(origin, payTo)` recipient pair before the
+  guarded payment re-validates the live challenge. Origin checks are exact-URL-origin comparisons
+  (prefix spoofing rejected); paid requests use `redirect: 'error'`.
+- **Secrets.** The Ed25519 signing key lives only in the gitignored server `.env` (mode 600). A
+  user-supplied NVIDIA key lives only in that browser tab's `sessionStorage`; it is excluded from
+  mission creation, never returned by an API, and redacted if an upstream error quotes it. No secret
+  material in bundles, logs, events, reports, or error responses. Raw `reasoning_content` from the
+  provider is dropped before persistence or display.
 - **No fabricated evidence.** `SETTLED` requires a decoded `PAYMENT-RESPONSE` with `success: true`,
   a non-empty transaction id, and Horizon confirmation. Transaction hashes are never invented.
 
@@ -125,7 +135,8 @@ Rail402 lives only in the marketplace adapter
 - **Backend:** Node 22, Fastify, Drizzle ORM, better-sqlite3, Zod.
 - **Shared:** TypeScript + Zod schemas, strict atomic-USDC helpers (BigInt-verified base units).
 - **Payments:** `@x402/fetch` / `@x402/stellar` / `@x402/core` 2.34.0, `@stellar/stellar-sdk` 17.5.0 (single deduped copy), Stellar Testnet USDC SAC, Horizon.
-- **Tests:** Vitest (mocked, no network) + Playwright wiring; opt-in live Testnet spend suite.
+- **LLM:** NVIDIA Nemotron 3 Ultra (`nvidia/nemotron-3-ultra-550b-a55b`) via `https://integrate.api.nvidia.com/v1`; real function/tool calling only, no deterministic fallback.
+- **Tests:** Vitest (mocked, no network), Playwright browser E2E with mocked API, opt-in live Testnet spend suite.
 
 ## Architecture
 
@@ -176,10 +187,14 @@ pnpm dev                   # API on :4000, web on :5173 (run `pnpm --filter @orb
 | `RAIL402_NETWORK` | discovery scope (literal testnet) | `stellar:testnet` |
 | `RAIL402_ASSET` | Circle Testnet USDC SAC | `CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA` |
 | `RAIL402_DEMO_SELLER_ORIGIN` | demo seller hint | `https://demo.rail402.dev` |
+| `LLM_BASE_URL` / `LLM_MODEL` | optional server-default Nemotron endpoint/model | `https://integrate.api.nvidia.com/v1` / `nvidia/nemotron-3-ultra-550b-a55b` |
+| `LLM_API_KEY` | optional server-default NVIDIA key; blank = bring-your-own in browser | (never commit) |
 | `SESSION_SECRET` | cookie signing (≥32 chars) | (random) |
 | `DEMO_ACCESS_PASSWORD` | optional hosted-demo gate | (random) |
 
-No secret value belongs in any example, log or public endpoint.
+No secret value belongs in any example, log or public endpoint. A browser-supplied NVIDIA key is
+held only in that tab's `sessionStorage`, is excluded from mission creation, and is never returned by
+an API.
 
 ## How to run
 
@@ -192,7 +207,8 @@ pnpm start          # run built API (node dist/server.js)
 ## Testing
 
 ```bash
-pnpm test           # 88 unit/integration tests, fully mocked, no network
+pnpm test           # 97 unit/integration tests, fully mocked, no network
+pnpm test:e2e       # Playwright browser flow with mocked API; no payments
 pnpm check          # lint + typecheck + test + build (must exit 0)
 pnpm test:testnet   # OPT-IN live Testnet spend (ENABLE_TESTNET_SPEND=true, tiny cap)
 ```
@@ -201,9 +217,12 @@ Mocked tests and live tests are separate: `pnpm test` never touches the network 
 (the signer path is spied on), while `pnpm test:testnet` requires explicit opt-in, a configured
 Testnet account and a very small spending cap.
 
-## Live Testnet demonstration (completed 2026-12-16)
+## Live Testnet demonstration (recorded 2026-12-16)
 
-Performed against the live Rail402 demo seller from the rotated payer
+The settlements below are authentic and use the same guarded payment path. They were recorded by the
+pre-Nemotron workflow; the current runtime reaches that path through real Nemotron tool calls and has
+been smoke-tested for tool calling, but no new live-paid agentic run is claimed here. Performed against
+the live Rail402 demo seller from the rotated payer
 `GCUD33K2KNFI65MUZRE3GBSQ4J6TRTMOXYFAMDXMOZIDL72FM3ZOVMKE`. Full judge-facing walkthrough in
 [docs/DEMO_SCRIPT.md](docs/DEMO_SCRIPT.md).
 
@@ -241,6 +260,8 @@ Performed against the live Rail402 demo seller from the rotated payer
   decisions never depend on that read (mission budgets govern).
 - The hosted Bazaar also serves `stellar:pubnet`; the adapter filters to testnet-only, but the
   catalog itself is multi-network by design upstream.
+- The recorded settlements below predate the Nemotron-only runtime; they prove the payment boundary,
+  not a completed live agentic run with tool traces.
 
 ## Provider migration evidence
 

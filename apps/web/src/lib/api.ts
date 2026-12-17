@@ -26,17 +26,17 @@ async function request<T>(
     credentials: 'include',
     ...options,
   });
-  
+
   const data: any = await response.json();
-  
+
   // Handle both wrapped {data: ...} and direct response formats
   const payload = data.data !== undefined ? data.data : data;
-  
+
   if (!response.ok || data.error) {
     const error = data.error || { code: 'UNKNOWN', message: 'Request failed', recoverable: false };
     throw new ApiError(error.code, error.message, error.recoverable, error.details);
   }
-  
+
   return payload as T;
 }
 
@@ -52,7 +52,7 @@ export class ApiError extends Error {
   }
 }
 
-// Missions API with agent mode support
+// Missions
 export const missionsApi = {
   list: (params?: { page?: number; pageSize?: number; status?: string }) => {
     const search = new URLSearchParams();
@@ -61,46 +61,45 @@ export const missionsApi = {
     if (params?.status) search.set('status', params.status);
     return request<any>(`/missions?${search.toString()}`);
   },
-  
+
   summary: () => request<any>('/missions/summary'),
-  
+
   create: (data: any) => request<{ missionId: string; status: string }>('/missions', {
     method: 'POST',
     body: JSON.stringify(data),
   }),
-  
+
   get: (id: string) => request<any>(`/missions/${id}`),
-  
+
   update: (id: string, data: any) => request<any>(`/missions/${id}`, {
     method: 'PATCH',
     body: JSON.stringify(data),
   }),
-  
-  approve: (id: string, allowSettledListings = false) =>
+
+  approve: (id: string) =>
     request<any>(`/missions/${id}/approve`, {
       method: 'POST',
-      body: JSON.stringify({ allowSettledListings }),
     }),
-  
-  run: (id: string, agentMode?: 'extractive' | 'ai_assisted', userLlmApiKey?: string) => 
+
+  run: (id: string, userLlmApiKey?: string) =>
     request<any>(`/missions/${id}/run`, {
       method: 'POST',
-      body: JSON.stringify({ agentMode, userLlmApiKey }),
+      body: JSON.stringify({ userLlmApiKey }),
     }),
-  
+
   pause: (id: string) => request<any>(`/missions/${id}/pause`, { method: 'POST' }),
-  
+
   resume: (id: string) => request<any>(`/missions/${id}/resume`, { method: 'POST' }),
-  
+
   end: (id: string) => request<any>(`/missions/${id}/end`, { method: 'POST' }),
-  
-  approveSources: (id: string, approvals: any[]) => request<any>(`/missions/${id}/approve-sources`, {
-    method: 'POST',
-    body: JSON.stringify({ approvals }),
-  }),
-  
+
   getReport: (id: string, format?: 'markdown' | 'json') => {
     const url = format ? `/missions/${id}/report?format=${format}` : `/missions/${id}/report`;
+    return request<any>(url);
+  },
+
+  getActivity: (id: string, since?: string) => {
+    const url = since ? `/missions/${id}/activity?since=${since}` : `/missions/${id}/activity`;
     return request<any>(url);
   },
 };
@@ -166,9 +165,9 @@ export const activityApi = {
     if (params?.toDate) search.set('toDate', params.toDate);
     return request<any>(`/activity?${search.toString()}`);
   },
-  
+
   getPayment: (id: string) => request<any>(`/payments/${id}`),
-  
+
   reconcilePayment: (id: string) => request<any>(`/payments/${id}/reconcile`, { method: 'POST' }),
 };
 
@@ -197,5 +196,3 @@ export const aiApi = {
     body: JSON.stringify({ apiKey }),
   }),
 };
-
-

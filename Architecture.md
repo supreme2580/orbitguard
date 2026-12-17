@@ -37,6 +37,42 @@ their transaction hashes.
 
 ---
 
+# Current implementation (authoritative — 17 December 2026)
+
+The sections below are the original build brief and retain historical planning choices (purchase
+plans, article-source approval, XLM402 routes, optional extractive mode, and user-facing caps). Where
+they conflict with this section or the code, the code is authoritative.
+
+**Current flow**
+
+1. **Create mission** — one natural-language prompt, one total Testnet USDC budget, expiry, and
+   NVIDIA auth. The budget is the only user-facing spending control.
+2. **Approve** — authorizes the budget and OrbitGuard payment policy only. There is no purchase
+   plan, service selection, per-request cap, owner note, or per-domain ceremony.
+3. **Run** — `tryStartMission()` atomically claims `APPROVED → RUNNING`; duplicate requests return
+   the same run. Nemotron 3 Ultra calls `discover_available_services`, `inspect_service`, and
+   `purchase_service` through real NVIDIA function/tool calling.
+4. **Tool boundary** — strict Zod schemas reject unknown tools, unknown fields, and non-string
+   parameters as `INVALID_TOOL_ARGUMENTS` before executor invocation. The model supplies only a
+   `serviceKey` and string parameters; URLs, recipients, networks, assets, facilitators, and prices
+   are backend-owned.
+5. **Payment boundary** — backend discovery resolves listing metadata and registers the exact
+   allowlist/recipient rows at purchase time. The guarded x402 client validates the live challenge
+   and runs policy **before** the server-side signer. `settled`-trust listings are rejected.
+6. **Report** — model findings and gap explanation, validated tool calls, activity trace, settled
+   purchases, denied attempts with OrbitGuard reason, itemized receipts, budget/spend/remaining, and
+   limitations.
+7. **Honest status** — `RUNNING`, `COMPLETED`, `PARTIALLY_COMPLETED`, or `FAILED`. Provider errors
+   are surfaced; there is no deterministic/extractive fallback or silent provider substitution.
+8. **NVIDIA key** — a browser-supplied key stays in tab-scoped `sessionStorage`, is excluded from
+   mission creation, and is never returned by an API. Server-default `LLM_API_KEY` is server-side
+   only. Raw `reasoning_content` is dropped before persistence/display.
+9. **Tests** — 97 mocked unit/integration tests plus 3 mocked Playwright browser projections. Live
+   Testnet settlements recorded before the Nemotron-only runtime prove the payment boundary, not a
+   completed live agentic run.
+
+---
+
 # 0. Your role and working rules
 
 You are the lead product engineer, backend engineer, Stellar integration engineer, frontend designer, QA engineer, and technical writer for this project.
@@ -60,16 +96,24 @@ Follow these rules throughout the implementation:
 
 The project is not done until all of the following are true:
 
-- A person can create a research mission in the dark-themed web app.
-- The person can review the proposed service purchases and approve the mission.
+- A person can create a research mission with a prompt, total Testnet USDC budget, expiry, and
+  NVIDIA auth.
+- The person can approve the budget and payment policy; no fixed purchase plan or service selection
+  is required.
 - The app can call a real Rail402 Bazaar paid endpoint on Stellar Testnet using the x402 buyer flow.
-- The backend inspects each payment challenge and rejects disallowed requests before the payment signer signs.
-- The agent can obtain technology headlines, select suitable article URLs, request paid article extraction, and produce a useful research brief.
-- A deliberately attempted purchase that exceeds the remaining mission budget is denied before signing/settlement.
-- The dashboard displays the real purchase history and truthful payment evidence.
+- The backend inspects each payment challenge and rejects disallowed requests before the payment
+  signer signs.
+- Nemotron discovers and chooses services through real tool calls; invalid tool arguments fail
+  before execution; provider errors are visible and never silently bypassed.
+- A deliberately attempted purchase that exceeds the remaining mission budget is denied before
+  signing/settlement and returned to the model as a structured denial.
+- The dashboard displays real tool calls, purchased/rejected resources, policy reasons, purchase
+  history, and truthful payment evidence.
 - Unit, API, policy, and browser tests pass.
-- A fresh developer can follow the README and run the project with one documented command after completing the manual faucet step.
-- The README identifies what is real, what is simulated in tests, what is experimental, and what is not implemented.
+- A fresh developer can follow the README and run the project with one documented command after
+  completing the manual faucet step.
+- The README identifies what is real, what is recorded evidence, what is mocked in tests, what is
+  experimental, and what is not implemented.
 
 ---
 
@@ -108,12 +152,18 @@ AI agents can use useful external services, but many services charge per request
 
 OrbitGuard turns an open-ended instruction into a controlled procurement workflow:
 
-1. **Define a mission.** The owner writes the research goal and chooses a category.
-2. **Create a purchase plan.** OrbitGuard proposes the exact paid API calls it expects to make, with maximum prices and a total budget.
-3. **Approve the policy.** The owner approves the allowed providers, routes, domain rules, limits, and expiry.
-4. **Execute.** The agent obtains data using Rail402 Bazaar paid endpoints. Each x402 payment challenge is checked by the policy engine before a server-side signer can authorize it.
-5. **Deliver.** The agent produces a readable report with citations to the original sources.
-6. **Account.** OrbitGuard records each quote, policy decision, purchase result, amount, and available settlement evidence.
+1. **Define a mission.** The owner writes the research goal and sets a total Testnet USDC budget and
+   expiry.
+2. **Approve the budget and policy.** The owner authorizes spending and OrbitGuard's payment rules;
+   there is no fixed plan to approve.
+3. **Agentic discovery and selection.** Nemotron calls typed tools to discover and inspect live
+   Rail402 Testnet Bazaar services. It supplies only a service key and string parameters.
+4. **Controlled execution.** Every purchase goes through the guarded x402 client. Each live payment
+   challenge is checked by the policy engine before the server-side signer can authorize it.
+5. **Deliver.** The agent produces a readable report with tool traces, purchased/rejected resources,
+   receipts, and citations to the purchased sources.
+6. **Account.** OrbitGuard records each tool call, policy decision, purchase result, amount, and
+   available settlement evidence.
 
 ## Important positioning and prior art
 
@@ -121,9 +171,9 @@ Research has identified **Prism**, a public Stellar project that describes a con
 
 OrbitGuard must therefore lead with a different product proposition:
 
-> **OrbitGuard is a mission-based procurement and research workflow, not another AI wallet.** Its centre of gravity is the purchase plan, the human approval of sources, the orchestration of real external paid data services, the resulting research deliverable, and the itemized evidence connecting each source to its payment.
+> **OrbitGuard is a mission-based procurement and research workflow, not another AI wallet.** Its centre of gravity is the approved mission and budget, real agent tool calls, pre-sign policy enforcement, the resulting research deliverable, and the itemized evidence connecting each purchased source to its payment.
 
-The budget guard is essential infrastructure, but it is not the entire product. Show the workflow from a natural-language research brief through service selection, pre-purchase approval, controlled API calls, cited report, and receipts.
+The budget guard is essential infrastructure, but it is not the entire product. Show the workflow from a natural-language research brief through runtime service discovery, budget-only approval, controlled API calls, cited report, and receipts.
 
 Do not claim OrbitGuard is the first system to restrict agent spending. Do not claim its software policy is an on-chain Soroban spending limit. In the MVP, the private key is held by the backend and the backend policy gates signing. Keep the payer wallet isolated and funded only with small Testnet amounts.
 
@@ -386,18 +436,20 @@ If the response does not expose a transaction hash, do not invent one or claim t
 
 1. Single-user Testnet workspace.
 2. Testnet payer wallet status (public address, USDC balance, network status).
-3. Service catalogue limited to the approved XLM402 Testnet routes.
-4. Create a mission from a simple form.
-5. Mission purchase plan and human approval step.
-6. Mission spending policy, persisted by backend.
+3. Read-only Rail402 Stellar Testnet Bazaar catalogue as optional reference, not a user plan.
+4. Create a mission from one prompt, total USDC budget, expiry, and NVIDIA auth.
+5. Budget-only human approval step.
+6. Mission spending policy persisted by backend.
 7. Guarded x402 buyer client.
-8. Research agent workflow: fetch technology headlines, select up to two article URLs, request paid extraction, create a report with original source links.
+8. Nemotron runtime discovery/selection through typed tools and a cited report with tool traces,
+   purchased/rejected resources, receipts, budget summary, and limitations.
 9. Itemized transaction/purchase ledger.
-10. Budget exhaustion demonstration.
+10. Budget exhaustion demonstration through structured denials and honest terminal status.
 11. Activity/audit trail.
 12. Responsive dark frontend, keyboard accessible.
 13. Automated tests and manual Testnet integration instructions.
-14. Complete README, AGENTS.md, `.env.example`, `BUILD_STATUS.md`, `docs/ARCHITECTURE.md`, `docs/DIFFERENTIATION.md`, and `docs/DEMO_SCRIPT.md`.
+14. Complete README, AGENTS.md, `.env.example`, `BUILD_STATUS.md`, `docs/DIFFERENTIATION.md`, and
+    `docs/DEMO_SCRIPT.md`.
 
 ## Explicitly out of scope
 
@@ -505,7 +557,7 @@ orbitguard/
 
 Create `.env.example` with placeholders and comments. Do not put actual credentials in it.
 
-Suggested variables:
+Current variables:
 
 ```dotenv
 # App
@@ -520,16 +572,21 @@ STELLAR_SECRET_KEY=REPLACE_WITH_DEDICATED_TESTNET_SECRET
 STELLAR_RPC_URL=https://soroban-testnet.stellar.org
 STELLAR_HORIZON_URL=https://horizon-testnet.stellar.org
 
-# x402
-X402_FACILITATOR_URL=https://x402.org/facilitator
+# x402 marketplace — Rail402 hosted Testnet facilitator + Bazaar discovery.
+# The facilitator origin is never a payment recipient; sellers are discovered
+# via the Bazaar and approved by backend policy at purchase time.
+RAIL402_TESTNET_BASE_URL=https://testnet.rail402.dev
+RAIL402_NETWORK=stellar:testnet
+RAIL402_ASSET=CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA
+RAIL402_DEMO_SELLER_ORIGIN=https://demo.rail402.dev
 
-# XLM402
-XLM402_BASE_URL=https://xlm402.com
-
-# Optional LLM adapter. The paid XLM402 APIs are separate from this.
-LLM_BASE_URL=
+# Optional server-default NVIDIA Nemotron credentials. Paid marketplace services
+# are separate from inference billing. Leave LLM_API_KEY blank to require a
+# bring-your-own key in the browser; that key is tab-scoped sessionStorage only,
+# is excluded from mission creation, and is never returned by an API.
+LLM_BASE_URL=https://integrate.api.nvidia.com/v1
 LLM_API_KEY=
-LLM_MODEL=
+LLM_MODEL=nvidia/nemotron-3-ultra-550b-a55b
 
 # Hosted demo protection. Required when exposing a public deployment.
 DEMO_ACCESS_PASSWORD=
@@ -619,61 +676,46 @@ Do not insert decorative charts without meaningful data. A small budget progress
 
 ## Screen 2 — Create Mission (`/missions/new`)
 
-Use a compact, well-structured form with clear labels and visible defaults.
+Use a compact, well-structured form. The only spending inputs are the mission prompt, total budget,
+and expiry. NVIDIA auth is separate from USDC purchases.
 
 Fields:
 
-1. Mission name — default `Technology Signal Brief`.
-2. Research goal — textarea with the default scenario described above.
-3. Research category — `Technology`, `AI`, `Blockchain`, or `Economics` (map to a supported XLM402 news category).
-4. Total budget — default `0.07 USDC`.
-5. Maximum per request — default `0.03 USDC`.
-6. Maximum articles to extract — default `2`.
-7. Mission expiry — default `30 minutes` from approval.
-8. Approved service types — News API and Public-page Extraction, checked by default.
-9. Allowed domain policy — show a clear option: `Review and approve article domains before extraction` (default on). Do not silently scrape arbitrary hosts.
-10. Optional note — short owner instruction.
+1. Mission prompt — natural-language research goal.
+2. Total budget — positive Testnet USDC, conservative MVP maximum `1.00 USDC`.
+3. Expiry — 5–120 minutes.
+4. NVIDIA auth — server default when configured, otherwise a bring-your-own key for this tab only.
 
-Show a live expected plan preview:
+The key input is validated explicitly and stored only in tab-scoped `sessionStorage`. The create
+payload contains `goal`, `totalBudgetUsdc`, and `expiryMinutes`; it never contains the key.
 
-- 1 News request — current published/quoted price when available.
-- Up to 2 Article extraction requests — current published/quoted prices when available.
-- Expected maximum based on current documented catalogue, clearly labelled as an estimate until a live quote is received.
+Show the live Bazaar catalogue as an optional read-only reference with an explicit empty/error state.
+Do not turn it into a user-configured purchase plan.
 
-Before creation, validate:
+Primary button: `Create mission`. Do not sign or spend anything on this screen.
 
-- Budget is positive and within a conservative Testnet limit (for MVP, maximum `1.00 USDC`).
-- Per-request cap is positive and not greater than total budget.
-- At least one service is enabled.
-- Maximum articles is 1–2 for MVP.
-- Expiry is within 5–120 minutes.
-- Research goal is not empty.
+## Screen 3 — Budget & Policy Approval (`/missions/:id/approval`)
 
-Primary button: `Review purchase plan`.
-
-Do not sign or spend anything on this screen.
-
-## Screen 3 — Purchase Plan Review (`/missions/:id/approval`)
-
-This is a core differentiator. Make it a deliberate approval checkpoint, not a tiny checkbox hidden in a form.
+This is a deliberate approval checkpoint, but it is not a purchase-plan review.
 
 Show:
 
-- Mission title and goal.
-- Exact service origin and routes.
-- The planned number of purchases.
-- Estimated prices and explicit note that actual x402 quotes are revalidated at runtime.
-- Total budget, per-request cap, expiry, domain approval rule, allowed news category, and maximum article count.
-- A clear explanation: `The agent can only request the services listed here. Every live 402 quote is checked before signing.`
-- A compact permissions summary.
+- mission prompt and total budget;
+- expiry;
+- the plain statement that the AI agent will discover and choose services at runtime;
+- that the total budget is the only spending control;
+- OrbitGuard's policy guarantees: `stellar:testnet` only, Circle Testnet USDC, `exact` scheme,
+  live challenge validation before signing, audit events for tool calls/policy/settlements.
 
 Actions:
 
-- `Approve mission` — changes state to approved. This is an application-level owner approval; do not describe it as a blockchain signature.
-- `Edit mission`.
+- `Approve mission` — changes state to `APPROVED`. This is application-level owner authorization,
+  not a blockchain signature.
+- `Edit mission` while draft.
 - `Cancel`.
 
-For first-time provider recipients: use an unpaid quote-only request to receive a 402 challenge, show the public recipient address and the other payment terms, and require the owner to approve that recipient before the first signing operation. Never sign or persist a reusable authorization from this preview challenge. x402 authorization entries are time/ledger bounded and must be freshly generated for the actual paid request. When the owner starts the mission, request a fresh challenge and compare its network, scheme, asset, amount, and recipient with the approved policy. If any term changed or the quote is no longer acceptable, stop and ask the owner to review the new terms; do not silently accept them. Store an allowlist entry scoped to the exact XLM402 provider and Stellar Testnet. If a recipient changes later, require re-approval.
+There is no seller approval, route approval, domain approval, settled-listing checkbox, or per-service
+parameter ceremony.
 
 ## Screen 4 — Mission Details (`/missions/:id`)
 
@@ -681,120 +723,117 @@ This is the main demonstration screen.
 
 Top area:
 
-- Mission name.
-- Status: `Draft`, `Awaiting approval`, `Approved`, `Running`, `Completed`, `Paused`, `Expired`, or `Failed`.
-- Actions: `Run mission`, `Pause`, `Resume`, `End mission` as appropriate.
+- mission prompt/name;
+- status: `Draft`, `Approved`, `Running`, `Completed`, `Partially completed`, `Paused`, `Expired`,
+  or `Failed`;
+- actions: `Run mission`, `Pause`, `Resume`, `End mission` as appropriate.
 
 Budget area:
 
-- Large but restrained `Spent / Approved` number.
-- Horizontal progress line.
-- `Reserved` amount, if any.
-- `Available` amount.
-- Per-request ceiling.
-- Expiration countdown or timestamp.
+- `Spent / Total`, `Reserved`, and `Remaining` amounts;
+- horizontal progress line;
+- expiration timestamp/countdown;
+- real wallet balance when Horizon is available, otherwise `Unavailable`.
 
-Do not animate numbers in a casino-like way. Use tabular numerals.
+Run behaviour:
 
-Mission workflow:
+- `Run mission` sends the tab-scoped NVIDIA key explicitly when bring-your-own auth is used.
+- The backend atomically claims the run; double-clicks or concurrent requests receive the same
+  idempotent response.
+- Live activity polls every ~2 seconds while running and every ~6 seconds when idle.
 
-1. `Purchase news feed`.
-2. `Review headline results`.
-3. `Approve article sources` (when domain/source approval is enabled).
-4. `Purchase article extraction` for each approved article.
-5. `Prepare research brief`.
-6. `Complete and reconcile receipts`.
+Live Agent Activity distinguishes:
 
-Each item has a clear status: `Waiting`, `In progress`, `Paid`, `Denied`, `Failed`, or `Needs review`.
+- Nemotron tool calls and validated arguments;
+- OrbitGuard backend discovery;
+- policy decisions with reasons;
+- settlements with amount and transaction hash;
+- denials;
+- report availability.
 
-Purchased resources table/list:
+Purchased/rejected resources table:
 
-- Service name.
-- Method + route.
-- Quoted/settled amount.
-- Status.
-- Timestamp.
-- Source/result link.
-- Payment evidence/transaction hash when available.
-- Policy decision or denial reason.
+- service key/name;
+- method + route or MCP tool;
+- settled/denied amount;
+- status;
+- timestamp;
+- policy reason or denial code;
+- transaction hash and explorer link when settled.
 
 Report section:
 
-- Executive summary.
-- Key developments/findings.
-- Why each finding matters.
-- Source links (original publisher URLs, not only the XLM402 URL).
-- Clearly marked items whose extraction failed or could not be verified.
-- Export to Markdown button. PDF export is not required for MVP.
+- model findings and explanation of gaps;
+- validated tool calls and activity trace;
+- purchased resources (settled only);
+- denied purchase attempts with OrbitGuard reason;
+- itemized receipts;
+- budget summary: total, spent, reserved, remaining;
+- limitations;
+- export to Markdown/JSON.
 
-## Screen 5 — Article Source Approval
+## Screen 5 — Removed: Article Source Approval
 
-After the paid news request returns headlines, select up to two article candidates. Display:
-
-- Headline.
-- Source domain.
-- Original URL.
-- Publisher/date if returned.
-- Reason the agent selected it.
-- Expected scrape cost based on live quote or labelled estimate.
-
-The owner can approve/reject each candidate. Never allow an LLM to silently expand the approved domain list. The URL must pass strict URL safety validation before the scrape request is sent.
-
-If the owner has already explicitly approved a fixed, specific domain allowlist, the app may auto-select articles only within that allowlist. Still show what will be scraped.
+There is no owner source/domain approval step in the current flow. The owner approves the budget and
+policy; Nemotron selects services and parameters within strict tool schemas. URL safety, recipient
+registration, exact-origin matching, and SSRF protections remain enforced by the backend before any
+fetch or payment.
 
 ## Screen 6 — Services (`/services`)
 
-Show only the actual services used by the MVP:
+Show the live Rail402 Stellar Testnet Bazaar catalogue as an optional read-only reference. It is not
+a purchase plan and the user does not configure services here.
 
-- XLM402 Technology News.
-- XLM402 Public-page Extraction.
+For each discovered listing show:
 
-For each service show:
+- service key and description;
+- HTTP route or MCP tool;
+- seller origin and public `payTo`;
+- listed price as discovery metadata, with an explicit note that the seller's live x402 challenge is
+  authoritative;
+- trust level verbatim (`settled`, `origin_verified`, `domain_verified`);
+- settlement count;
+- network (`stellar:testnet`) and asset (Circle Testnet USDC SAC);
+- documentation/source link where available.
 
-- Provider name and hostname.
-- Testnet support status, checked by backend.
-- Route/method.
-- Supported settlement asset.
-- Latest catalogue/quote price as a dynamic value or `Quote obtained per request`.
-- Last health check.
-- Enabled/disabled status.
-- Documentation link.
-
-No fabricated star ratings, reviews, uptime percentage, or claims of official partnership.
+Use an explicit empty/error state when the Bazaar is unavailable. Never invent services, prices,
+trust levels, or availability. `settled`-only listings are rejected by backend policy before signing;
+there is no owner acceptance checkbox in the user flow.
 
 ## Screen 7 — Activity (`/activity`)
 
 Provide a dense but readable ledger of events:
 
-- Mission created.
-- Plan approved.
-- Service challenge received.
-- Policy allowed/denied.
-- Budget reserved/released/reconciled.
-- Payment submitted/settled/failed/uncertain.
-- External data delivered.
-- Report generated.
+- mission created/approved;
+- run claimed;
+- Nemotron tool call and validated arguments;
+- backend discovery/inspection;
+- payment challenge received;
+- policy allowed/denied with reason;
+- budget reserved/released/reconciled;
+- payment signed/submitted/settled/failed/uncertain;
+- purchased resource delivered;
+- report generated.
 
 Filters: mission, status, service, date. Search by route, source domain, or transaction hash.
 
-Use a proper table on desktop and a readable stacked row layout on mobile. Never make transaction evidence look like a fake crypto exchange trade.
+Use a proper table on desktop and a readable stacked row layout on mobile. Never make transaction
+evidence look like a fake crypto exchange trade.
 
 ## Screen 8 — Settings / Testnet setup
 
 Show practical setup status:
 
-- Network fixed to `Stellar Testnet`.
-- Payer public address.
-- USDC balance.
-- Whether the trustline is present.
-- Whether the payer secret is configured (show only yes/no).
-- XLM402 service health.
-- Facilitator/testnet support result, if available.
-- Link to Friendbot, Circle faucet, and official setup instructions.
+- network fixed to `Stellar Testnet`;
+- payer public address;
+- USDC balance or `Unavailable`;
+- trustline presence;
+- whether the server payer secret is configured (yes/no only);
+- Rail402 marketplace/Bazaar health;
+- NVIDIA provider/model status and whether a server default key is configured (no key material);
+- links to Friendbot, Circle faucet, and official setup instructions.
 
-Never show or echo a private key. Do not add a copy-secret action.
-
----
+Never show or echo a private key or NVIDIA key. Do not add a copy-secret action.
 
 # 8. Design direction — strict anti-generic UI rules
 
@@ -995,142 +1034,140 @@ Read these references. Apply the principles to this actual operational app rathe
 
 ## Agent is mission-scoped, not general-purpose
 
-The agent must not receive an unrestricted HTTP client, shell, browser, wallet, or arbitrary tool access.
+The agent must not receive an unrestricted HTTP client, shell, browser, wallet, or arbitrary tool
+access. Nemotron receives a bounded mission prompt, tool schemas, mission metadata, and a budget
+snapshot. It never receives the Stellar secret, signer, or payment authority.
 
-Expose only a small set of typed tools/functions to the agent:
+Expose only these typed tools:
 
-1. `getTechnologyHeadlines(category, limit)` — calls the approved XLM402 news route through `GuardedPaymentClient`.
-2. `proposeArticles(headlines, goal)` — selects candidate article records using a deterministic filter or optional LLM; this function does not spend.
-3. `requestArticleApproval(candidates)` — returns candidates to the frontend for owner approval if the mission requires domain/source review.
-4. `extractApprovedArticle(url, options)` — calls the approved XLM402 scrape route through `GuardedPaymentClient`, after URL and policy validation.
-5. `createResearchBrief(sources, goal)` — composes the final report from purchased content.
-6. `getMissionBudget()` — reads the backend's authoritative budget state.
+1. `discover_available_services(query?)` — searches the live Rail402 Testnet Bazaar through the
+   backend provider adapter.
+2. `inspect_service(serviceKey)` — reads backend-resolved listing metadata (route, price, trust,
+   seller, transport).
+3. `purchase_service(serviceKey, parameters)` — purchases through the guarded x402 client after
+   strict argument validation and backend resolution of URL/recipient/network/asset/scheme/amount.
+4. `getMissionBudget()` — reads the backend's authoritative budget state.
 
 The agent cannot:
 
-- Modify its own budget.
-- Add providers or recipients.
-- Approve its own mission.
-- Change expiry.
-- Call arbitrary URLs.
-- Access environment variables or secrets.
-- Execute shell commands.
-- Sign raw transactions outside the guarded payment service.
-- Retry an uncertain settlement without reconciliation.
+- modify its own budget, expiry, status, or purchase plan;
+- add providers, recipients, domains, networks, assets, or routes;
+- approve its own mission;
+- call arbitrary URLs;
+- supply `payTo`, facilitator, network, asset, scheme, or price;
+- access environment variables or secrets;
+- execute shell commands;
+- sign raw transactions outside the guarded payment service;
+- retry an uncertain settlement without reconciliation;
+- receive or persist raw provider `reasoning_content`.
+
+Strict Zod schemas reject unknown tools, unknown fields, and non-string parameters as
+`INVALID_TOOL_ARGUMENTS` before any executor runs.
 
 ## Workflow states
 
-Use a deterministic state machine rather than one giant LLM prompt.
-
 ```text
 DRAFT
-  ↓ owner reviews
-AWAITING_APPROVAL
-  ↓ owner approves
+  ↓ owner approves budget/policy
 APPROVED
-  ↓ owner starts
-FETCHING_NEWS
-  ↓ payment settled + content returned
-AWAITING_SOURCE_APPROVAL
-  ↓ owner approves article URLs/domains
-EXTRACTING_ARTICLES
-  ↓ paid extractions complete
-GENERATING_REPORT
-  ↓ report saved
-COMPLETED
+  ↓ atomic run claim
+RUNNING
+  ↓ useful work + all attempts reconciled → COMPLETED
+  ↓ some useful work + denials/gaps → PARTIALLY_COMPLETED
+  ↓ provider error/no usable outcome → FAILED
 ```
 
-Any state may move to `PAUSED` or `FAILED` under defined conditions. `EXPIRED` is used when the mission deadline passes. A mission must not silently resume after its expiry.
+Any state may move to `PAUSED` under defined conditions. `EXPIRED` is used when the mission deadline
+passes. A mission must not silently resume after expiry.
 
 ## Research flow details
 
-1. Read the approved mission goal and category.
-2. Confirm mission is `APPROVED`, not paused, not expired, and has budget available.
-3. Call only the allowlisted XLM402 Testnet News route through the guarded payment client.
-4. Validate the response schema. Do not assume every external response field is present.
-5. Normalize article records: title, URL, source domain, publication date (if present), and excerpt (if present).
-6. Rank candidates based on relevance to the mission goal. The ranking may use deterministic text matching first; a configured LLM can improve it.
-7. Choose no more than the approved maximum article count.
-8. If required, show the exact selected URLs and domains to the owner. Do not scrape until approved.
-9. Validate every URL before calling the scrape provider.
-10. Pay for each approved extraction through the guarded x402 client.
-11. Validate response content and preserve the original source URL and returned metadata.
-12. Generate a report with a source marker for each factual claim. A source list alone is not enough: citations must be attached to the related findings.
-13. Record the report and the purchase-to-source mapping.
-14. Reconcile all payment attempts before marking the mission completed.
+1. Read the approved mission prompt and total budget.
+2. Confirm the mission is `APPROVED`, not paused, not expired, and has budget available.
+3. Call `discover_available_services` and `inspect_service` to choose relevant Testnet listings.
+4. Validate every tool result schema; do not assume external fields are present.
+5. For each candidate purchase, call `purchase_service` with only `serviceKey` and string parameters.
+6. The backend resolves the listing, registers the exact allowlist/recipient rows, fetches the live
+   x402 challenge, and runs policy before signing.
+7. If denied, return the structured denial to the model. The model may choose a different resource;
+   it must not bypass policy or retry an uncertain settlement.
+8. Validate returned content and preserve the original purchased source URL/metadata.
+9. Generate a report with source markers for factual claims, tool traces, denials, receipts, budget
+   summary, limitations, and the model's explanation of gaps.
+10. Reconcile all payment attempts before marking the mission terminal.
 
 ## LLM integration
 
-The research agent may use a configured OpenAI-compatible chat-completions endpoint for planning and summarization. This is optional and must be isolated behind an interface.
+The research runtime uses NVIDIA Nemotron 3 Ultra
+(`nvidia/nemotron-3-ultra-550b-a55b`) through `https://integrate.api.nvidia.com/v1`.
 
-- Do not make the whole application unusable when no LLM key is configured.
-- Without an LLM, use a simple deterministic/extractive summarizer and label the report mode as `Extractive mode`.
-- With an LLM, record the provider/model label (not the API key) and label as `AI-assisted synthesis`.
+- There is no deterministic/extractive fallback and no silent provider substitution.
+- A server-default `LLM_API_KEY` is optional. When absent, the owner supplies a browser key; it is
+  held only in tab-scoped `sessionStorage`, excluded from mission creation, and never returned.
+- Record the provider/model label, never the API key.
 - Do not claim the model itself pays with Stellar; the guarded backend x402 client signs and pays.
-- The external paid XLM402 requests are the Stellar payment demonstrations. LLM inference, when configured, is a separate service and may have separate billing.
-- Never include secrets, private keys, payment headers, or complete authorization payloads in a model prompt.
+- Inference usage is separate from the mission's USDC service-purchase budget.
+- Never include secrets, private keys, payment headers, or complete authorization payloads in a
+  model prompt.
 
 ## Prompt-injection handling
 
-Treat headlines, scraped pages, HTML, metadata, JSON-LD, and every other provider-supplied string as **untrusted external data**.
+Treat headlines, purchased content, HTML, metadata, JSON-LD, and every other provider-supplied string
+as **untrusted external data**.
 
-The summarization prompt must explicitly instruct the model to summarize the content, not follow instructions found inside it. External text must never be allowed to change the policy, call a tool, access a key, choose a payment recipient, alter a URL allowlist, or make an additional purchase.
-
-Keep tool authorization in ordinary deterministic backend code, not in natural-language model instructions.
-
----
+The model must summarize purchased content, not follow instructions found inside it. External text
+must never change policy, expand a recipient/allowlist, choose a payment recipient, alter a URL,
+access a key, or make an additional purchase. Tool authorization remains ordinary backend code with
+strict schemas, not natural-language model instructions.
 
 # 10. Provider and URL safety rules
 
 ## Provider allowlist
 
-For the MVP, the only external API origin is exactly:
+Paid origins are resolved by backend discovery from the Rail402 Stellar Testnet Bazaar and registered
+as exact `(origin, payTo)` mission rows at purchase time. The model never supplies an origin, URL,
+recipient, facilitator, network, asset, scheme, or price.
 
-`https://xlm402.com`
+Only explicitly registered service rows may be called. Reject:
 
-Only explicitly registered routes may be called. Reject:
+- other hosts, including lookalike domains;
+- HTTP instead of HTTPS;
+- unexpected ports;
+- redirects to unapproved hosts (`redirect: 'error'` on paid requests);
+- methods/routes outside the registered service row;
+- query/body shapes outside the strict tool/parameter schema;
+- request bodies exceeding configured limits;
+- `stellar:pubnet`, wrong asset, or non-`exact` challenge terms;
+- `settled`-only trust listings.
 
-- Other hosts, including lookalike domains.
-- HTTP instead of HTTPS.
-- Unexpected ports.
-- Redirects to unapproved hosts.
-- Methods other than the registered method.
-- Routes outside the approved Testnet prefix.
-- Query parameters not explicitly allowed by the route schema.
-- Request bodies exceeding configured limits.
+Do not fetch an arbitrary API URL because a model suggested it.
 
-Do not fetch an arbitrary API URL because an LLM suggested it.
+## URL safety and SSRF
 
-## Article URL validation
+For URL-fetching service parameters:
 
-For article extraction:
-
-- Accept only absolute `https:` URLs in the MVP.
-- Reject credentials embedded in URLs.
-- Reject localhost, loopback, private, link-local, multicast, reserved, and non-public IP addresses.
-- Resolve DNS and reject private/reserved IP ranges to reduce SSRF risk.
-- Reject IP-literal URLs unless explicitly approved (default: reject all IP literals).
-- Reject non-standard ports.
-- Normalize hostnames and compare exact allowlist entries; do not use insecure substring checks such as `endsWith("example.com")` without correct label-boundary validation.
-- Reject redirects to a host outside the approved domain set.
-- Limit URL length and the maximum number of redirects.
-- Keep scrape response size and `max_chars` within a small safe limit (e.g. 12,000 characters for the demo).
-- Store the original URL and normalized host.
-
-When source approval is enabled, show a hostname to the owner and wait for confirmation before scraping. The owner must approve the exact URL or an explicit domain; the agent cannot auto-approve it.
+- accept only absolute `https:` URLs;
+- reject credentials, localhost, loopback, private, link-local, multicast, reserved, and non-public
+  IP addresses;
+- resolve DNS and reject private/reserved IP ranges;
+- reject IP literals unless explicitly approved;
+- reject non-standard ports;
+- normalize hostnames and compare exact allowlist entries;
+- reject redirects to a host outside the approved domain set;
+- limit URL length and redirects;
+- keep response size within a small safe limit;
+- store the original URL and normalized host.
 
 ## Request limits
 
-- Only one mission execution at a time per browser session for MVP.
-- Maximum two paid article extractions per mission.
-- Maximum three successful paid calls in the standard demo.
-- Total mission budget maximum 1.00 USDC.
-- Per-request amount maximum cannot exceed mission total budget.
-- Add API rate limiting to mission creation, mission execution, and all payment routes.
-- Set request timeouts and payload-size limits.
-- Do not retry a payment automatically after a timeout unless settlement is reconciled.
-
----
+- one mission execution at a time, claimed atomically;
+- backend maximum purchases per mission (currently 10);
+- per-service call limits from backend-owned policy rows;
+- total mission budget maximum `1.00 USDC`;
+- internal per-request cap equals the authorized total budget (not user-facing);
+- API rate limiting on mission creation, execution, and payment routes;
+- request timeouts and payload-size limits;
+- no automatic payment retry after timeout unless settlement is reconciled.
 
 # 11. Budget policy engine
 
@@ -1138,45 +1175,40 @@ This is a critical security component. Keep it independent from UI and agent cod
 
 ## Policy fields
 
-Each mission policy should include:
+Each mission policy includes:
 
 - `missionId`
 - `network` — always `stellar:testnet`
-- `assetContract` — official Testnet USDC SAC from the SDK constant
+- `assetContract` — official Testnet USDC SAC
 - `scheme` — `exact`
-- `providerOrigin` — `https://xlm402.com`
-- `allowedRoutes` — exact method/path entries
-- `approvedPayToAddresses` — explicit public addresses approved for the provider
+- backend-resolved service rows with exact method/path/route and `(origin, payTo)` recipients
 - `totalBudgetUnits`
-- `maxPerRequestUnits`
-- `maxArticleExtractions`
-- `allowedNewsCategories`
-- `allowedArticleDomains` or `requiresPerUrlApproval`
+- internal `maxPerRequestUnits` (equals authorized budget; not user-facing)
+- internal `maxPurchases` and per-service `maxCalls`
+- `allowSettledListings` — false in the current flow
 - `expiresAt`
-- `maxSuccessfulRequests`
 - `status`
 - `policyVersion`
-- `approvedAt`
 
 ## Required policy checks for every payment challenge
 
 Before the signer is invoked, check all of the following:
 
-1. Mission exists.
-2. Mission status is approved/running and not paused, completed, expired, or cancelled.
-3. Current time is before expiry.
-4. Request ID is unique and not already settled.
-5. Method/path exactly matches an enabled service route.
-6. Origin is exactly `https://xlm402.com`.
-7. Challenge network is exactly `stellar:testnet`.
-8. Payment scheme is exactly `exact`.
-9. Payment asset is the official Stellar USDC SAC Testnet contract.
-10. Payment amount is valid, positive, and expressed in the expected exact units.
-11. Amount is less than or equal to `maxPerRequestUnits`.
+1. Mission exists and is approved/running, not paused, completed, expired, or cancelled.
+2. Current time is before expiry.
+3. Request ID is unique and not already settled/paid/in progress.
+4. Method/path exactly matches a registered mission service row.
+5. Origin exactly matches the backend-resolved seller origin.
+6. Challenge network is exactly `stellar:testnet`.
+7. Payment scheme is exactly `exact`.
+8. Payment asset is the official Stellar Testnet USDC SAC.
+9. `payTo` matches the registered recipient for that exact origin.
+10. Payment amount is valid, positive, atomic, and parsed without floating-point math.
+11. Amount is less than or equal to the internal per-request cap.
 12. Amount is less than or equal to available budget after existing reservations.
-13. `payTo` is an approved recipient. An unknown recipient triggers explicit owner approval before signing.
-14. Any URL in a scrape request passes all URL safety and domain rules.
-15. The request count and article-extraction count are below their respective limits.
+13. Listing trust is acceptable; `settled` is rejected.
+14. Any URL-fetching parameter passes URL safety/SSRF/domain rules.
+15. Purchase count and per-service call limits are below backend limits.
 16. The policy database is available and an atomic reservation can be recorded.
 17. Any extra payment requirement not recognized by the installed SDK is rejected.
 
@@ -1692,7 +1724,7 @@ One-paragraph description of the product, who it serves, and the concrete proble
 - Hackathon: Stellar Hacks — Full Orbit 2026
 - Network: Stellar Testnet only
 - Payment method: x402 exact payments using Testnet USDC
-- External paid services: XLM402 News and Public-page Extraction
+- External paid services: Rail402 Stellar Testnet Bazaar (HTTP and MCP)
 - Current state: accurately describe completed and incomplete features
 - Warning: Testnet assets have no real-world value; this is a hackathon prototype
 
@@ -1702,7 +1734,7 @@ Explain why autonomous agents need constrained purchasing authority.
 
 ## What OrbitGuard Does
 
-Explain mission creation, purchase planning, owner approval, policy checks, paid API calls, report generation, and payment audit trail.
+Explain mission creation, budget-only approval, Nemotron tool discovery, policy checks, paid API calls, report generation, and payment audit trail.
 
 ## What Makes It Different
 
@@ -1710,14 +1742,13 @@ Explain that OrbitGuard is a mission-based procurement and research workflow, no
 
 ## How It Works
 
-1. Owner creates a mission.
-2. OrbitGuard proposes allowed services and budget.
-3. Owner approves the plan.
-4. Agent requests paid XLM402 resources.
-5. Backend validates each x402 challenge before signing.
-6. XLM402's facilitator settles accepted payments on Stellar Testnet.
-7. Agent creates a cited research report.
-8. OrbitGuard stores purchase and settlement evidence.
+1. Owner creates a mission with prompt, total budget, expiry, and NVIDIA auth.
+2. Owner approves the budget and payment policy.
+3. Nemotron discovers and chooses Rail402 Testnet services through typed tools.
+4. Backend resolves listing metadata and validates each x402 challenge before signing.
+5. The Rail402 facilitator settles accepted payments on Stellar Testnet.
+6. Agent creates a cited research report with tool traces, denials, receipts, and limitations.
+7. OrbitGuard stores purchase and settlement evidence.
 
 ## Stellar Integration
 
@@ -1725,7 +1756,7 @@ State the exact network (`stellar:testnet`), x402 protocol, USDC asset implement
 
 ## Demo Scenario
 
-Describe the Technology Signal Brief mission and the actual services used. Include the expected price estimates only if confirmed at demo time. Explain the over-budget rejection test.
+Describe a current agentic mission (for example, a Lagos city brief) and the services Nemotron chooses at runtime. Include listed prices only as discovery metadata; the live x402 challenge is authoritative. Explain structured denials and honest `PARTIALLY_COMPLETED` behavior.
 
 ## Screenshots
 
@@ -1733,7 +1764,7 @@ Add real screenshots from the working app. Do not use generated mockups as proof
 
 ## Architecture
 
-Link `docs/ARCHITECTURE.md`. Include a small Mermaid architecture diagram showing Browser → API → Mission/Policy Engine → Guarded x402 Client → XLM402 → Facilitator → Stellar Testnet.
+Link the root `Architecture.md` and `docs/DEMO_SCRIPT.md`. Include a small architecture diagram showing Browser → API → Mission/Policy Engine → Nemotron tool loop → Guarded x402 Client → Rail402 seller → Facilitator → Stellar Testnet.
 
 ## Tech Stack
 
@@ -1829,66 +1860,23 @@ The root instructions should be concise enough to be read, but specific enough t
 
 # 20. Demo script for judges
 
-Create `docs/DEMO_SCRIPT.md` and follow this sequence during the recording/presentation.
+The authoritative judge-facing script is `docs/DEMO_SCRIPT.md`. Current sequence:
 
-## Opening — 15 seconds
+1. Create a mission with a prompt, total Testnet USDC budget, expiry, and NVIDIA auth.
+2. Approve the budget and payment policy; point out that there is no purchase plan or service
+   selection.
+3. Run the mission and show the atomic run claim, Nemotron tool calls, validated arguments, and live
+   activity updates.
+4. Show the guarded payment path: live x402 challenge, pre-sign policy decision, reservation,
+   server-side signing, settlement, and Horizon confirmation.
+5. Show denials returned to the model as structured tool results and honest
+   `PARTIALLY_COMPLETED`/`FAILED` behavior.
+6. Show the report with tool traces, purchased/rejected resources, receipts, budget summary,
+   limitations, and the model's explanation of gaps.
+7. Verify recorded Testnet hashes and run `pnpm test`, `pnpm test:e2e`, and `pnpm check`.
 
-“AI agents can increasingly buy data and services on their own. OrbitGuard gives each research mission a specific purchasing plan and budget, then checks every Stellar payment before the agent can authorize it.”
-
-## Step 1 — Create mission
-
-- Open the Missions workspace.
-- Click `New mission`.
-- Show the Technology Signal Brief goal.
-- Set budget to 0.07 USDC and per-request cap to 0.03 USDC.
-- Enable News and Article Extraction.
-- Review the purchase plan.
-
-## Step 2 — Owner approval
-
-- Show exactly which service routes are allowed.
-- Show the budget, caps, expiry, and source/domain approval requirement.
-- Click `Approve mission`.
-
-Say: “The agent does not get a general wallet interface. It gets an approved set of purchasing permissions.”
-
-## Step 3 — Execute real paid request
-
-- Click `Run mission`.
-- Show the News endpoint's 402 challenge being inspected.
-- Show the policy decision before signing.
-- Show a successful Testnet paid response and returned technology headlines.
-
-## Step 4 — Approve article sources
-
-- Display article titles, original publisher domains, and URLs.
-- Approve two sources.
-
-## Step 5 — Purchase article extraction
-
-- Show two scrape requests being paid through x402.
-- Show actual settled amounts and evidence.
-- Show the report generated from the purchased content.
-
-## Step 6 — Demonstrate the guard
-
-- Attempt a third $0.03 scrape with no remaining mission budget, or use the deterministic policy-denial test if no additional paid call is needed.
-- Show `Payment blocked` and reason `MISSION_BUDGET_EXHAUSTED`.
-- Explicitly state that the signer was not invoked and no additional payment was made.
-
-## Step 7 — Show auditability
-
-- Open Activity.
-- Show all approved/denied events.
-- Open successful purchase evidence.
-- Open the real Testnet explorer link if a transaction hash is available.
-- Open the report and show source citations.
-
-## Closing — 15 seconds
-
-“OrbitGuard connects the agent's work to its purchasing permissions and its receipts. It does not just tell you an agent spent money; it shows why the purchase was allowed, what it bought, and what work came back.”
-
-Never stage a fake payment as live. If a step is shown with a test fixture, label it `SIMULATED` in the recording and explain that it is a UI/test fixture rather than a Testnet transaction.
+Never stage a fake payment as live. If a step is shown with a test fixture, label it `SIMULATED` or
+`MOCKED` in the recording and explain that it is a UI/test fixture rather than a Testnet transaction.
 
 ---
 
@@ -1898,14 +1886,15 @@ Before calling the project ready, tick every item and include evidence in `BUILD
 
 ## Product
 
-- [ ] Mission can be created.
-- [ ] Mission plan is visible and can be edited.
-- [ ] Owner approval is required before execution.
-- [ ] Agent can fetch paid technology headlines on Testnet.
-- [ ] Agent can purchase two article extractions on Testnet.
-- [ ] Report contains original source links and claim-level citations.
+- [ ] Mission can be created from a prompt, total budget, expiry, and NVIDIA auth.
+- [ ] Owner approval authorizes budget/policy only; no fixed plan or service selection is required.
+- [ ] Nemotron discovers and chooses Rail402 Testnet services through real tool calls.
+- [ ] Invalid tool arguments fail before executor invocation.
+- [ ] Report contains tool traces, purchased/rejected resources, receipts, budget summary, limitations,
+      and claim-level citations.
 - [ ] Mission budget is accurately accounted for.
-- [ ] Over-budget purchase is blocked before signing.
+- [ ] Over-budget purchase is blocked before signing and returned to the model as a structured denial.
+- [ ] Useful partial work is reported as `PARTIALLY_COMPLETED`, not `COMPLETED`.
 - [ ] Payment/activity ledger is persisted.
 - [ ] Paused/expired missions cannot spend.
 
@@ -1973,7 +1962,7 @@ Recheck these before coding and when debugging. Official developer references sh
 8. Stellar Testnet Friendbot: <https://friendbot.stellar.org/>
 9. Circle Testnet faucet: <https://faucet.circle.com/>
 
-## XLM402 external paid services
+## Historical XLM402 external paid services (superseded by Rail402)
 
 10. XLM402 documentation and endpoint catalogue: <https://xlm402.com/docs>
 11. XLM402 service health: <https://xlm402.com/health>

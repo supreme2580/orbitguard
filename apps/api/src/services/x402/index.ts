@@ -356,11 +356,11 @@ async function evaluatePolicy(
     return deny('SERVICE_NOT_ALLOWLISTED', 'Resource URL not in the mission allowlist');
   }
 
-  // 13b. Trust policy: the marketplace's trust level is enforced as supplied.
-  //      `settled` (weakest) listings require an explicit owner approval on
-  //      the mission; origin_verified / domain_verified pass.
+  // 13b. Trust policy: the current agentic flow never accepts `settled` (weakest)
+  //      listings. origin_verified / domain_verified pass; there is no owner
+  //      acceptance checkbox in the user flow.
   if (allowedService.trust === 'settled' && !mission.allowSettledListings) {
-    return deny('TRUST_NOT_APPROVED', 'Listing trust "settled" requires explicit owner approval');
+    return deny('TRUST_NOT_APPROVED', 'Listing trust "settled" is not accepted by policy');
   }
 
   // 14. Request count limits: global mission cap + per-service maxCalls

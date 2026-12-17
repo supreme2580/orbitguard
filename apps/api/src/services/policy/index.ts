@@ -1,14 +1,16 @@
 /**
  * OrbitGuard Policy Service
- * 
+ *
  * Manages mission policies, approvals, and spending limits.
  * Separates policy logic from payment execution.
+ *
+ * The user authorizes a total budget. The AI agent discovers and chooses services.
+ * OrbitGuard enforces spending policy at payment time using live x402 challenges.
  */
 
 import { db, withTransaction, generateId, nowISO } from '../../db';
 import * as schema from '../../db/schema';
 import { eq, and } from 'drizzle-orm';
-import type { MissionServiceSelection } from '@orbitguard/shared';
 import {
   STELLAR_TESTNET_NETWORK,
   formatUSDC,
@@ -20,8 +22,6 @@ import {
 
 export interface MissionPolicyData {
   missionId: string;
-  /** Owner explicitly accepted settled-only listings at approval time. */
-  allowSettledListings: boolean;
   /** The owner-approved (service, seller origin implied, payTo) triples. */
   services: ApprovedServiceSelection[];
 }
@@ -37,12 +37,6 @@ export interface ApprovedRecipientData {
   missionId: string;
   providerOrigin: string;
   publicAddress: string;
-}
-
-export interface ApprovedDomainData {
-  missionId: string;
-  hostname: string;
-  approvalType: 'exact_url' | 'domain';
 }
 
 /** Origin of an HTTPS URL, or null when unparseable / not HTTPS. */
@@ -63,11 +57,11 @@ function originOf(urlString: string): string | null {
 /**
  * Activate an approved mission policy.
  *
- * Called when the owner approves the mission. The owner's service selections
- * (persisted at creation) become the mission's spending allowlist, and each
- * selection's (seller origin, payTo) pair becomes an approved recipient.
- * Nothing is trusted by name: a marketplace listing alone never approves a
- * recipient — only this owner-driven flow creates approval rows.
+  * Called when the owner approves the mission. Approval authorizes the budget
+  * and payment policy only. The current agentic flow passes no service rows;
+  * backend discovery registers exact allowlist/recipient rows at purchase time.
+  * Nothing is trusted by name: a marketplace listing alone never approves a
+  * recipient — only backend policy registration creates approval rows.
  */
 export async function createMissionPolicy(data: MissionPolicyData): Promise<void> {
   await withTransaction(async (tx) => {
@@ -78,7 +72,6 @@ export async function createMissionPolicy(data: MissionPolicyData): Promise<void
         status: 'APPROVED',
         approvedAt: nowISO(),
         policyVersion: 1,
-        allowSettledListings: data.allowSettledListings,
       })
       .where(eq(schema.missions.id, data.missionId));
 
@@ -122,39 +115,74 @@ export async function createMissionPolicy(data: MissionPolicyData): Promise<void
 }
 
 /**
- * Insert the owner's service selections at mission creation time.
- * Rows start disabled; createMissionPolicy enables them at approval.
+ * Register a backend-discovered Rail402 listing as the mission's allowlist
+ * entry for an upcoming purchase. This is deliberately NOT model-controlled:
+ * the route, method, asset, price, payTo, and trust all come from the trusted
+ * marketplace catalog resolved by serviceKey. The model only supplies call
+ * parameters, which are recorded for audit but never used to choose a seller,
+ * URL, network, asset, or price.
  */
-export async function persistMissionServices(
+export interface BackendDiscoveredService {
+  serviceKey: string;
+  resourceUrl: string;
+  resourceType: 'http' | 'mcp';
+  method: string;
+  toolName?: string;
+  trust: 'settled' | 'origin_verified' | 'domain_verified';
+  priceUnits: number;
+  payTo: string;
+  sellerOwner: string;
+  listingId: string;
+}
+
+export async function registerMissionService(
   missionId: string,
-  services: MissionServiceSelection[]
+  svc: BackendDiscoveredService,
+  parameters: Record<string, unknown>
 ): Promise<void> {
-  for (const svc of services) {
-    await db.insert(schema.missionServices).values({
-      id: generateId(),
-      missionId,
-      serviceKey: svc.serviceKey,
-      httpMethod: svc.resourceType === 'mcp' ? 'POST' : svc.method,
-      routeTemplate: svc.resourceUrl,
-      resourceType: svc.resourceType,
-      toolName: svc.toolName ?? null,
-      trust: svc.trust,
-      priceUnits: svc.priceUnits,
-      payTo: svc.payTo,
-      sellerOwner: svc.sellerOwner,
-      listingId: svc.listingId,
-      params: JSON.stringify(svc.params ?? {}),
-      enabled: false,
-      maxCalls: svc.maxCalls ?? 1,
-      requiresUrlApproval: false,
-    });
+  const existing = await db.query.missionServices.findFirst({
+    where: and(
+      eq(schema.missionServices.missionId, missionId),
+      eq(schema.missionServices.serviceKey, svc.serviceKey),
+      eq(schema.missionServices.routeTemplate, svc.resourceUrl)
+    ),
+  });
+
+  const values = {
+    httpMethod: svc.resourceType === 'mcp' || svc.method === 'POST' ? 'POST' : 'GET',
+    resourceType: svc.resourceType,
+    toolName: svc.toolName ?? null,
+    trust: svc.trust,
+    priceUnits: svc.priceUnits,
+    payTo: svc.payTo,
+    sellerOwner: svc.sellerOwner,
+    listingId: svc.listingId,
+    params: JSON.stringify(parameters),
+    enabled: true,
+    maxCalls: 3,
+    requiresUrlApproval: false,
+  };
+
+  if (existing) {
+    await db
+      .update(schema.missionServices)
+      .set(values)
+      .where(eq(schema.missionServices.id, existing.id));
+    return;
   }
+
+  await db.insert(schema.missionServices).values({
+    id: generateId(),
+    missionId,
+    serviceKey: svc.serviceKey,
+    routeTemplate: svc.resourceUrl,
+    ...values,
+  });
 }
 
 /**
  * Approve an additional recipient (origin + address) for a mission.
- * Used by flows that discover a payTo address at runtime; the owner must
- * trigger it explicitly.
+ * Used by flows that discover a payTo address at runtime.
  */
 export async function approveRecipient(data: ApprovedRecipientData): Promise<void> {
   await db.insert(schema.approvedRecipients).values({
@@ -175,32 +203,6 @@ export async function approveRecipient(data: ApprovedRecipientData): Promise<voi
   });
 }
 
-/**
- * Approve a domain for article extraction
- */
-export async function approveDomain(data: ApprovedDomainData): Promise<void> {
-  await db.insert(schema.approvedDomains).values({
-    id: generateId(),
-    missionId: data.missionId,
-    hostname: data.hostname,
-    approvalType: data.approvalType,
-    approvedAt: nowISO(),
-    active: true,
-  });
-}
-
-/**
- * Reject a domain
- */
-export async function rejectDomain(missionId: string, hostname: string): Promise<void> {
-  await db.update(schema.approvedDomains)
-    .set({ active: false })
-    .where(and(
-      eq(schema.approvedDomains.missionId, missionId),
-      eq(schema.approvedDomains.hostname, hostname)
-    ));
-}
-
 // ============================================================================
 // Policy Queries
 // ============================================================================
@@ -214,10 +216,9 @@ export async function getMissionPolicy(missionId: string) {
     with: {
       services: true,
       approvedRecipients: true,
-      approvedDomains: true,
     },
   });
-  
+
   return mission;
 }
 
@@ -228,7 +229,7 @@ export async function canMissionSpend(missionId: string, amountUnits: number): P
   const mission = await db.query.missions.findFirst({
     where: eq(schema.missions.id, missionId),
   });
-  
+
   if (!mission) return { allowed: false, reason: 'Mission not found' };
   if (mission.status !== 'APPROVED' && mission.status !== 'RUNNING') {
     return { allowed: false, reason: `Mission status ${mission.status} cannot spend` };
@@ -236,12 +237,12 @@ export async function canMissionSpend(missionId: string, amountUnits: number): P
   if (new Date(mission.expiresAt) < new Date()) {
     return { allowed: false, reason: 'Mission expired' };
   }
-  
+
   const available = mission.totalBudgetUnits - mission.spentUnits - mission.reservedUnits;
   if (amountUnits > available) {
     return { allowed: false, reason: 'Insufficient budget' };
   }
-  
+
   return { allowed: true };
 }
 
@@ -252,9 +253,9 @@ export async function getMissionBudget(missionId: string) {
   const mission = await db.query.missions.findFirst({
     where: eq(schema.missions.id, missionId),
   });
-  
+
   if (!mission) return null;
-  
+
   return {
     total: formatUSDC(mission.totalBudgetUnits),
     totalUnits: mission.totalBudgetUnits,
@@ -264,8 +265,6 @@ export async function getMissionBudget(missionId: string) {
     reservedUnits: mission.reservedUnits,
     available: formatUSDC(mission.totalBudgetUnits - mission.spentUnits - mission.reservedUnits),
     availableUnits: mission.totalBudgetUnits - mission.spentUnits - mission.reservedUnits,
-    maxPerRequest: formatUSDC(mission.maxPerRequestUnits),
-    maxPerRequestUnits: mission.maxPerRequestUnits,
     progress: mission.totalBudgetUnits > 0
       ? (mission.spentUnits * 10000) / mission.totalBudgetUnits / 100
       : 0,
@@ -275,6 +274,45 @@ export async function getMissionBudget(missionId: string) {
 // ============================================================================
 // Mission Lifecycle
 // ============================================================================
+
+export type StartMissionOutcome =
+  | { started: true }
+  | { started: false; reason: 'ALREADY_RUNNING' | 'NOT_APPROVED' | 'TERMINAL' | 'NOT_FOUND' };
+
+/**
+ * Atomically claim a mission for execution.
+ *
+ * The status-guarded UPDATE is the mutex: only one request can flip APPROVED
+ * to RUNNING, so a double-click or concurrent requests cannot start two agent
+ * runs. Callers that lose the race get an idempotent response instead.
+ */
+export async function tryStartMission(missionId: string): Promise<StartMissionOutcome> {
+  const activeRun = await db.query.agentRuns.findFirst({
+    where: and(
+      eq(schema.agentRuns.missionId, missionId),
+      eq(schema.agentRuns.status, 'RUNNING')
+    ),
+  });
+  if (activeRun) return { started: false, reason: 'ALREADY_RUNNING' };
+
+  const claimed = await db
+    .update(schema.missions)
+    .set({ status: 'RUNNING', startedAt: nowISO() })
+    .where(and(eq(schema.missions.id, missionId), eq(schema.missions.status, 'APPROVED')))
+    .returning({ id: schema.missions.id });
+
+  if (claimed.length > 0) return { started: true };
+
+  const mission = await db.query.missions.findFirst({
+    where: eq(schema.missions.id, missionId),
+  });
+  if (!mission) return { started: false, reason: 'NOT_FOUND' };
+  if (mission.status === 'RUNNING') return { started: false, reason: 'ALREADY_RUNNING' };
+  if (['COMPLETED', 'PARTIALLY_COMPLETED', 'FAILED', 'PAUSED', 'EXPIRED'].includes(mission.status)) {
+    return { started: false, reason: 'TERMINAL' };
+  }
+  return { started: false, reason: 'NOT_APPROVED' };
+}
 
 export async function startMission(missionId: string): Promise<void> {
   await db.update(schema.missions)
@@ -295,12 +333,12 @@ export async function resumeMission(missionId: string): Promise<void> {
   const mission = await db.query.missions.findFirst({
     where: eq(schema.missions.id, missionId),
   });
-  
+
   if (!mission) throw new Error('Mission not found');
   if (new Date(mission.expiresAt) < new Date()) {
     throw new Error('Cannot resume expired mission');
   }
-  
+
   await db.update(schema.missions)
     .set({ status: 'RUNNING' })
     .where(eq(schema.missions.id, missionId));
@@ -315,14 +353,17 @@ export async function endMission(missionId: string): Promise<void> {
     .where(eq(schema.missions.id, missionId));
 }
 
-export async function expireMissions(): Promise<number> {
-  const result = await db.update(schema.missions)
-    .set({ status: 'EXPIRED' })
-    .where(and(
-      eq(schema.missions.status, 'RUNNING'),
-      // Note: SQLite doesn't have direct date comparison, we'd need to handle this differently
-    ));
-  return result.changes;
+export async function markMissionPartiallyCompleted(missionId: string): Promise<void> {
+  await db.update(schema.missions)
+    .set({
+      status: 'PARTIALLY_COMPLETED',
+      completedAt: nowISO(),
+    })
+    .where(eq(schema.missions.id, missionId));
 }
 
-
+export async function failMission(missionId: string, _reason: string): Promise<void> {
+  await db.update(schema.missions)
+    .set({ status: 'FAILED' })
+    .where(eq(schema.missions.id, missionId));
+}

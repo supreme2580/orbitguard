@@ -58,6 +58,11 @@ and verifiably serving at migration time:
 Rail402 is an independent project; it is **not** an official Stellar Development Foundation
 product. OrbitGuard uses its hosted Testnet facilitator and Bazaar as a public marketplace.
 
+> **Historical note (17 December 2026):** this document records the provider migration only. The
+> later agentic refactor superseded the owner-selected purchase plan and settled-listing acceptance:
+> approval now authorizes budget/policy only, and `settled`-only listings are rejected before signing.
+> The retained payment-boundary facts below remain accurate.
+
 ## What was retained (unchanged security architecture)
 
 - Mission architecture, owner approval of the purchase plan, and human authorization gates.

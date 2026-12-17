@@ -51,16 +51,20 @@ export function formatRelativeTime(isoString: string): string {
   const date = new Date(isoString);
   const now = new Date();
   const diffMs = now.getTime() - date.getTime();
-  const diffSecs = Math.floor(diffMs / 1000);
+  const future = diffMs < 0;
+  const diffSecs = Math.floor(Math.abs(diffMs) / 1000);
   const diffMins = Math.floor(diffSecs / 60);
   const diffHours = Math.floor(diffMins / 60);
   const diffDays = Math.floor(diffHours / 24);
-  
-  if (diffSecs < 60) return `${diffSecs}s ago`;
-  if (diffMins < 60) return `${diffMins}m ago`;
-  if (diffHours < 24) return `${diffHours}h ago`;
-  if (diffDays < 7) return `${diffDays}d ago`;
-  return formatTimestamp(isoString);
+
+  let value: string;
+  if (diffSecs < 60) value = `${diffSecs}s`;
+  else if (diffMins < 60) value = `${diffMins}m`;
+  else if (diffHours < 24) value = `${diffHours}h`;
+  else if (diffDays < 7) value = `${diffDays}d`;
+  else return formatTimestamp(isoString);
+
+  return future ? `in ${value}` : `${value} ago`;
 }
 
 /**

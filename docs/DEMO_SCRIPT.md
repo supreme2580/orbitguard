@@ -1,12 +1,17 @@
-# OrbitGuard — Live Demonstration Script
+# OrbitGuard — Agentic Demonstration Script
 
-A deterministic, judge-friendly walkthrough of the full procurement loop against the **live**
-Rail402 Stellar Testnet Bazaar. Every step below was performed on 2026-12-16; the transaction
-hashes quoted are real Testnet settlements (verifiable at
-`https://stellar.expert/explorer/testnet/tx/<hash>`), not fixtures.
+A judge-friendly walkthrough of the current product: the owner approves one natural-language mission
+and a total Testnet USDC budget; **Nemotron 3 Ultra** discovers and chooses Rail402 services through
+real tool calls; OrbitGuard enforces payment policy and reports what actually happened.
 
-Mocked vs live is labelled at every step: **[LIVE]** touches the network and/or Stellar Testnet;
-**[MOCK]** exists only in the automated test suite and never claims real money.
+Labels are explicit: **[LIVE]** touches the network and/or Stellar Testnet; **[RECORDED]** refers to
+authentic earlier settlements preserved as evidence; **[MOCK]** exists only in automated tests and
+never claims real money. The current agentic runtime has been smoke-tested for real Nemotron function
+calling; the recorded settlements below were produced by the pre-Nemotron workflow through the same
+guarded payment boundary. No new live-paid agentic run is claimed here.
+
+Transaction hashes are real Testnet settlements, verifiable at
+`https://stellar.expert/explorer/testnet/tx/<hash>`.
 
 ---
 
@@ -22,52 +27,79 @@ pnpm dev                      # API :4000 + web :5173
 
 `rotate:testnet` prints the public key only; the secret stays in `.env` (mode 600).
 
+For inference, either set `LLM_API_KEY` server-side or bring your own NVIDIA key in the browser. A
+browser-supplied key is held only in that tab's `sessionStorage`, is excluded from mission creation,
+and is never returned by an API.
+
 ## 1. Mission creation **[LIVE — API only, no payments]**
 
-Web: *Missions → New mission*. Or via API:
+Web: *Missions → New mission*. Enter:
+
+- one research prompt (for example, a Lagos city intelligence brief);
+- one total budget (start with `0.01` USDC);
+- expiry (5–120 minutes);
+- NVIDIA auth (server default, or a key pasted for this tab).
+
+The create request contains only `goal`, `totalBudgetUsdc`, and `expiryMinutes`. There is no service
+list, per-purchase cap, max article count, owner note, or domain-review setting.
 
 ```bash
-curl -s localhost:4000/api/services?limit=100 | head -c 400   # live Bazaar catalog
-curl -s -X POST localhost:4000/api/missions -H 'content-type: application/json' -d @mission.json
+curl -s localhost:4000/api/services?limit=100   # optional read-only Bazaar reference
+curl -s -X POST localhost:4000/api/missions \
+  -H 'content-type: application/json' \
+  -d '{"goal":"Prepare a Lagos city brief from current weather and air quality, explain any gaps.","totalBudgetUsdc":1,"expiryMinutes":30}'
 ```
 
-`mission.json` carries: goal ("Lagos City Intelligence Brief…"), total budget (0.002 USDC),
-per-purchase cap, max purchases, and the **selected services discovered from the live Bazaar**
-(weather + air_quality, with `params: {"city": "Lagos"}`).
+**Show:** the Services page as an optional live catalogue reference, with an explicit empty/error
+state when the Bazaar is unavailable. It is not a purchase plan and the user does not configure it.
 
-**Show:** the Services page listing real Bazaar listings with price, seller, trust badge
-(`domain verified`), settlement counts — and the empty/error state if the facilitator is down
-(never invented services).
+## 2. Human approval **[LIVE — policy rows created, no signatures]**
 
-## 2. Purchasing plan **[LIVE — read-only]**
+*Missions → mission → Approve mission.*
 
-**Show:** the mission's plan preview: each selected service, its listed price, the seller address,
-the trust level, and the caps. The UI states plainly that the **seller's live 402 challenge is the
-authoritative amount** and that listings are discovery metadata only.
+Approval authorizes the **total budget and OrbitGuard's payment policy only**. It does not approve a
+fixed plan, seller list, URL, or price. The UI says plainly: *The AI agent will discover and choose
+services at runtime; your budget is the only spending control.*
 
-## 3. Human approval **[LIVE — policy rows created, no signatures]**
+**Show:** the approval screen's permissions summary: testnet-only USDC, `exact` scheme, live
+challenge validation before signing, and audit events for every tool call, policy decision, and
+settlement.
 
-*Missions → mission → Review purchase plan → Approve.*
+## 3. Run Nemotron **[LIVE — inference + tool calls, no payment until policy allows]**
 
-**Show:** approval activates the service allowlist and creates the seller `(origin, payTo)`
-approvals. Point out the settled-listing gate: a listing whose Bazaar trust is only `settled`
-cannot be approved without ticking the explicit owner-acceptance checkbox (the API refuses
-otherwise with `TRUST_APPROVAL_REQUIRED`). **[MOCK]** `TRUST_NOT_APPROVED` denial is unit-tested.
+*Run mission.* The backend atomically claims `APPROVED → RUNNING`, so a double-click or concurrent
+request returns the same run instead of starting a second one. Nemotron then calls real tools:
 
-## 4. Actual payment **[LIVE — real Stellar Testnet settlement]**
+1. `discover_available_services` — searches the live Rail402 Testnet Bazaar.
+2. `inspect_service` — reads listing metadata (route, price, trust, seller).
+3. `purchase_service` — supplies **only** a `serviceKey` and string parameters.
 
-*Run mission.* For each approved service the guarded client:
+Strict Zod schemas reject unknown tools, unknown fields, and non-string arguments as
+`INVALID_TOOL_ARGUMENTS` before an executor runs. The model never receives a secret key, signer,
+`payTo`, URL, network, asset, facilitator, or price field it can set.
 
-1. requests the resource → seller answers **402** (HTTP transport) or an **in-band x402 v2
-   challenge** inside the MCP tool result (streamable-http transport);
-2. OrbitGuard policy validates the challenge (network `stellar:testnet`, scheme `exact`,
-   Circle Testnet USDC SAC, approved recipient, atomic amount, caps, remaining budget, trust)
-   **before** anything is signed;
+**Show:** *Live Agent Activity* updating every ~2 seconds while running. Each event is labelled by
+origin:
+
+- Nemotron tool call plus validated arguments;
+- OrbitGuard backend discovery;
+- policy decision (allowed or denied, with reason);
+- settlement (amount, transaction hash, chain verification);
+- report availability.
+
+## 4. Guarded payment **[RECORDED — real Testnet settlements]**
+
+For an accepted purchase, the guarded client:
+
+1. requests the resource → seller answers **402** (HTTP header) or an in-band x402 v2 challenge
+   inside the MCP tool result;
+2. OrbitGuard policy validates network `stellar:testnet`, scheme `exact`, Circle Testnet USDC SAC,
+   approved `(origin, payTo)`, atomic amount from the live challenge, remaining total budget, trust,
+   and request limits **before** anything is signed;
 3. budget is atomically reserved; the Soroban authorization is signed **server-side**;
-4. the retry carries the payment — `PAYMENT-SIGNATURE` header for HTTP, or
-   `params._meta["x402/payment"]` for the MCP transport (official x402 MCP binding);
-5. settlement returns in `PAYMENT-RESPONSE` (HTTP) or the result's
-   `_meta["x402/payment-response"]` (MCP);
+4. the retry carries the payment — `PAYMENT-SIGNATURE` for HTTP, or
+   `params._meta["x402/payment"]` for MCP;
+5. settlement returns in `PAYMENT-RESPONSE` or the MCP result's `_meta["x402/payment-response"]`;
 6. OrbitGuard decodes it and confirms the transaction on Horizon before marking `SETTLED`.
 
 Recorded run (2026-12-16, payer `GCUD33K2KNFI65MUZRE3GBSQ4J6TRTMOXYFAMDXMOZIDL72FM3ZOVMKE`):
@@ -78,51 +110,67 @@ Recorded run (2026-12-16, payer `GCUD33K2KNFI65MUZRE3GBSQ4J6TRTMOXYFAMDXMOZIDL72
 | air_quality `demo.rail402.dev/mcp` (MCP tool) | MCP `_meta` | 0.001 USDC | `bff4ff0d4e133a214ee3b3e50d202df5e92a1f9ec2459817168ac376803dfb37` (6286707) |
 
 Earlier recorded HTTP-only runs: `3063bed8…cbda` (6285375), `f9278fe2…ca0bc` (6285401),
-`43b4b1d2…7b192` (6285405), `22b95829…5c5` (see ledger). Payer USDC moved by exactly the
-purchased amounts (230.7608648 → 230.7548648 across five settlements) — the facilitator sponsors
-the network fee, so no other balance changes.
+`43b4b1d2…7b192` (6285405), `22b95829…5c5`. Payer USDC moved by exactly the purchased amounts
+(230.7608648 → 230.7548648 across five settlements) — the facilitator sponsors the network fee.
 
-**Show:** the Activity ledger: `SETTLED` badges, amounts, transaction hashes linking to Stellar
-Expert; the wallet balance delta.
+**Show:** the Activity ledger with `SETTLED` badges, amounts, transaction hashes linking to Stellar
+Expert, and the real wallet balance delta.
 
-## 5. Completed research report + receipt **[LIVE — produced from purchased data]**
+## 5. Report, receipts, budget, and gaps **[LIVE or RECORDED]**
 
-The mission report embeds each purchased payload (e.g. Lagos: 21 °C sunny; AQI 71 moderate) with a
-per-resource section, then an **itemized receipts table** (service, amount, payment attempt,
-transaction hash) and the budget summary. Downloadable as Markdown/JSON.
+When Nemotron finishes, the mission ends honestly as one of:
 
-## 6. Over-budget purchase denied before signing **[LIVE — denial, zero signatures]**
+- `COMPLETED` — useful work completed;
+- `PARTIALLY_COMPLETED` — at least one settled purchase or useful finding, but some model attempts
+  were denied or unavailable;
+- `FAILED` — provider error or no usable outcome.
 
-Create a second mission whose budget equals exactly one purchase but select two services
-(recorded mission "Budget Enforcement Proof"). On run:
+The report records:
 
-1. first purchase settles normally;
-2. the second purchase's challenge passes origin/scheme/asset/recipient checks but fails the
-   **remaining-budget** check → `PolicyDeniedError (MISSION_BUDGET_EXHAUSTED)`;
-3. the SDK aborts **before** `createPaymentPayload`: the signer is never invoked;
-4. the attempt is recorded `DENIED` with the denial code and **no transaction hash**; the audit
-   ledger shows it; the mission is marked FAILED without retrying.
+- model findings and its own explanation of gaps;
+- validated tool calls and arguments;
+- the full agent activity trace;
+- purchased resources (settled only);
+- denied purchase attempts with the OrbitGuard reason;
+- itemized receipts and transaction references;
+- budget summary: total, spent, reserved, remaining;
+- limitations.
 
-**Show:** Activity row `Denied / MISSION_BUDGET_EXHAUSTED`, no explorer link (correctly absent),
-and the mission state. **[MOCK]** the zero-signer guarantee is additionally proven by
-`x402-gate.test.ts` (signer spy assertion) for over-budget, unapproved-recipient, wrong
-network/asset/scheme, spoofed-origin and settled-trust challenges.
+Export to Markdown or JSON is available from the mission detail screen.
+
+## 6. Denials and budget exhaustion **[MOCK + RECORDED]**
+
+If the model asks for more than the remaining budget, or requests an unapproved recipient/network/
+asset/route/scheme, OrbitGuard denies the attempt **before signing** and returns a structured denial
+to the model. The model may try a different resource; useful partial work is reported as
+`PARTIALLY_COMPLETED`, not hidden or falsely marked complete.
+
+A recorded earlier mission whose budget covered only one purchase denied its second attempt with
+`MISSION_BUDGET_EXHAUSTED`: no signature, no transaction hash, and a ledger entry with the reason.
+
+**[MOCK]** `x402-gate.test.ts` proves zero signer invocations for over-budget, unapproved-recipient,
+wrong-network/asset/scheme, spoofed-origin, and settled-trust challenges. `nemotron.test.ts` and
+`ai-agent.test.ts` prove tool validation, structured denials, partial completion, and provider-error
+failure without a fallback.
 
 ## 7. Verification checklist for judges
 
-- `curl localhost:4000/api/health` → marketplace healthy, database connected.
-- `curl localhost:4000/api/activity?missionId=<id>` → ledger with SETTLED/DENIED rows + hashes.
-- Open any hash at `https://stellar.expert/explorer/testnet/tx/<hash>` → successful Testnet
-  transaction; payer debited exactly the amount.
-- `pnpm test` → 88 mocked tests (no network, no signer). `pnpm check` → lint + typecheck + tests
-  + production build.
+- `curl localhost:4000/api/health` → healthy marketplace and connected database.
+- `curl localhost:4000/api/ai/provider` → NVIDIA provider, model, and budget notice.
+- `curl localhost:4000/api/activity?missionId=<id>` → tool, policy, settlement, and denial events.
+- Open any recorded hash at Stellar Expert → successful Testnet transaction; payer debited exactly
+  the amount.
+- `pnpm test` → 97 mocked tests. `pnpm test:e2e` → 3 browser projections with a mocked API.
+- `pnpm check` → lint + typecheck + tests + production build.
 
 ## 8. What is mocked, what is real
 
-| Layer | Mocked in tests | Real in demo |
+| Layer | Mocked in tests | Real in current runtime / recorded evidence |
 |---|---|---|
-| Bazaar discovery | fixture-shaped responses | live `testnet.rail402.dev` |
-| 402 challenge / MCP `_meta` payment | fixture shapes from live captures | live seller responses |
+| Bazaar discovery | fixture-shaped responses | live `testnet.rail402.dev`, filtered to `stellar:testnet` |
+| NVIDIA tool calling | mocked chat-completions responses | real `integrate.api.nvidia.com/v1` function calls |
+| 402 challenge / MCP `_meta` | fixture shapes from live captures | live seller responses |
 | Signing | spy, zero real keys | real Ed25519 server-side key |
-| Settlement + chain verification | simulated hash + mocked lookup | real Horizon confirmations |
-| Wallet balance | fixture payload | live Horizon read (Unavailable on error) |
+| Settlement + chain verification | simulated hash + mocked lookup | real Horizon confirmations (recorded above) |
+| Wallet balance | fixture payload | live Horizon read (`Unavailable` on error) |
+| Browser E2E | all `/api` routes via `page.route` | Vite app only; no API, no key, no payment |

@@ -153,7 +153,7 @@ export function ServicesPage() {
         <h1 className="page-title">Rail402 Bazaar</h1>
         <p className="page-subtitle">
           Live Stellar Testnet service catalog. Listings are discovered from the hosted Bazaar;
-          OrbitGuard purchases only what the mission owner approves.
+          the AI agent discovers and chooses services at runtime.
         </p>
       </div>
 
@@ -188,7 +188,7 @@ export function ServicesPage() {
           <input
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Search the Bazaar — e.g. “current weather for a city”, “air quality”, “translate text”"
+            placeholder={'Search the Bazaar — e.g. "current weather for a city", "air quality", "translate text"'}
             className="input pl-9 w-full"
             aria-label="Search marketplace services"
           />

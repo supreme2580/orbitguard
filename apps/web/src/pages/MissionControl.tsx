@@ -7,10 +7,10 @@ import { formatUSDC, formatRelativeTime } from '@orbitguard/shared';
 
 const statusConfig: Record<MissionStatus, { label: string; color: string; icon: React.ReactNode }> = {
   DRAFT: { label: 'Draft', color: 'badge-neutral', icon: <Clock className="w-3 h-3" /> },
-  AWAITING_APPROVAL: { label: 'Awaiting Approval', color: 'badge-warning', icon: <AlertCircle className="w-3 h-3" /> },
   APPROVED: { label: 'Approved', color: 'badge-success', icon: <CheckCircle className="w-3 h-3" /> },
   RUNNING: { label: 'Running', color: 'badge-info', icon: <Loader2 className="w-3 h-3 animate-spin" /> },
   COMPLETED: { label: 'Completed', color: 'badge-success', icon: <CheckCircle className="w-3 h-3" /> },
+  PARTIALLY_COMPLETED: { label: 'Partially Completed', color: 'badge-warning', icon: <AlertCircle className="w-3 h-3" /> },
   PAUSED: { label: 'Paused', color: 'badge-warning', icon: <Clock className="w-3 h-3" /> },
   EXPIRED: { label: 'Expired', color: 'badge-danger', icon: <AlertCircle className="w-3 h-3" /> },
   FAILED: { label: 'Failed', color: 'badge-danger', icon: <AlertCircle className="w-3 h-3" /> },

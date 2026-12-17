@@ -1,0 +1,119 @@
+import { describe, expect, it, vi } from 'vitest';
+import {
+  executeAgentLoop,
+  type AgentExecutionContext,
+  type NemotronClient,
+  type NemotronCompletionResponse,
+} from './nemotron';
+
+const context: AgentExecutionContext = {
+  missionId: 'mission-1',
+  missionName: 'Lagos brief',
+  missionGoal: 'Find current weather and air quality for Lagos.',
+  totalBudgetUsdc: '0.01',
+  remainingBudgetUsdc: '0.01',
+};
+
+function completion(message: Record<string, unknown>): NemotronCompletionResponse {
+  return {
+    id: 'chatcmpl-test',
+    object: 'chat.completion',
+    created: 0,
+    model: 'nvidia/nemotron-3-ultra-550b-a55b',
+    choices: [{ index: 0, message: message as any, finish_reason: 'tool_calls' }],
+  };
+}
+
+function finalCompletion(content: string): NemotronCompletionResponse {
+  return {
+    id: 'chatcmpl-final',
+    object: 'chat.completion',
+    created: 0,
+    model: 'nvidia/nemotron-3-ultra-550b-a55b',
+    choices: [{ index: 0, message: { role: 'assistant', content }, finish_reason: 'stop' }],
+  };
+}
+
+function toolCall(name: string, args: unknown, id = `call-${name}`) {
+  return {
+    role: 'assistant',
+    content: null,
+    tool_calls: [
+      {
+        id,
+        type: 'function' as const,
+        function: { name, arguments: JSON.stringify(args) },
+      },
+    ],
+  };
+}
+
+describe('Nemotron agent loop', () => {
+  it('calls real tools with validated args and feeds results back to the model', async () => {
+    const responses = [
+      completion({
+        ...toolCall('discover_available_services', { query: 'weather and air quality Lagos' }),
+        reasoning_content: 'secret_reasoning_must_never_be_persisted',
+      }),
+      completion(toolCall('purchase_service', { serviceKey: 'weather', parameters: { city: 'Lagos' } }, 'call-buy')),
+      finalCompletion('Final report: weather was purchased; air quality was unavailable.'),
+    ];
+    const complete = vi.fn(async (_messages: unknown[]) => responses.shift()!);
+    const client = { complete } as unknown as NemotronClient;
+    const executed: Array<{ name: string; args: Record<string, unknown> }> = [];
+    const executor = vi.fn(async (name: string, args: Record<string, unknown>) => {
+      executed.push({ name, args });
+      if (name === 'discover_available_services') return { count: 1, services: [{ serviceKey: 'weather' }] };
+      return { success: true, status: 'settled', transactionHash: 'abc', amountUnits: 10000 };
+    });
+
+    const result = await executeAgentLoop(client, context, executor, { maxTurns: 5 });
+
+    expect(result.success).toBe(true);
+    expect(executed).toEqual([
+      { name: 'discover_available_services', args: { query: 'weather and air quality Lagos' } },
+      { name: 'purchase_service', args: { serviceKey: 'weather', parameters: { city: 'Lagos' } } },
+    ]);
+    expect(result.activityTrace.some((e) => e.type === 'tool_call')).toBe(true);
+    expect(result.activityTrace.some((e) => e.type === 'settlement')).toBe(false);
+    expect(complete).toHaveBeenCalledTimes(3);
+
+    const finalRequest = JSON.stringify(complete.mock.calls[2]?.[0] ?? []);
+    expect(finalRequest).toContain('call-buy');
+    expect(finalRequest).toContain('settled');
+    expect(finalRequest).not.toContain('secret_reasoning_must_never_be_persisted');
+    expect(JSON.stringify(result.activityTrace)).not.toContain('secret_reasoning_must_never_be_persisted');
+  });
+
+  it('rejects invalid tool args before calling the backend executor', async () => {
+    const responses = [
+      completion(toolCall('purchase_service', { serviceKey: 'weather', parameters: { city: 42 } })),
+      finalCompletion('Final report: the tool call was rejected; no purchase was made.'),
+    ];
+    const complete = vi.fn(async (_messages: unknown[]) => responses.shift()!);
+    const client = { complete } as unknown as NemotronClient;
+    const executor = vi.fn(async () => ({ success: true, status: 'settled' }));
+
+    const result = await executeAgentLoop(client, context, executor, { maxTurns: 5 });
+
+    expect(executor).not.toHaveBeenCalled();
+    const toolResult = result.activityTrace.find((e) => e.type === 'tool_result');
+    expect((toolResult?.data.result as { error?: string })?.error).toBe('INVALID_TOOL_ARGUMENTS');
+    expect(result.success).toBe(true);
+  });
+
+  it('surfaces provider failures with no deterministic fallback', async () => {
+    const complete = vi.fn(async () => {
+      throw new Error('Nemotron request failed: HTTP 401 invalid key');
+    });
+    const client = { complete } as unknown as NemotronClient;
+    const executor = vi.fn();
+
+    const result = await executeAgentLoop(client, context, executor, { maxTurns: 5 });
+
+    expect(result.success).toBe(false);
+    expect(result.error).toContain('HTTP 401');
+    expect(executor).not.toHaveBeenCalled();
+    expect(complete).toHaveBeenCalledTimes(1);
+  });
+});

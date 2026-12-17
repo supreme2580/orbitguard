@@ -5,6 +5,7 @@
  * Server-side only — never exposed to the browser.
  */
 
+import { z } from 'zod';
 import { config } from '../../config';
 
 export interface NemotronMessage {
@@ -404,6 +405,26 @@ export const TOOL_PURCHASE_SERVICE = {
 
 export const AGENT_TOOLS = [TOOL_DISCOVER_SERVICES, TOOL_INSPECT_SERVICE, TOOL_PURCHASE_SERVICE];
 
+/**
+ * Strict runtime validation of model tool arguments. The JSON schema shown to
+ * the model is advisory; these Zod schemas are the boundary. A model cannot
+ * smuggle URLs, recipients, networks, assets, or prices into a purchase call.
+ */
+export const TOOL_ARG_SCHEMAS = {
+  discover_available_services: z
+    .object({ query: z.string().trim().max(200).optional() })
+    .strict(),
+  inspect_service: z.object({ serviceKey: z.string().trim().min(1).max(120) }).strict(),
+  purchase_service: z
+    .object({
+      serviceKey: z.string().trim().min(1).max(120),
+      parameters: z.record(z.string().max(500)).default({}),
+    })
+    .strict(),
+} as const;
+
+export type AgentToolName = keyof typeof TOOL_ARG_SCHEMAS;
+
 // ============================================================================
 // System Prompt for the AI Procurement Agent
 // ============================================================================
@@ -411,9 +432,9 @@ export const AGENT_TOOLS = [TOOL_DISCOVER_SERVICES, TOOL_INSPECT_SERVICE, TOOL_P
 export const AGENT_SYSTEM_PROMPT = `You are an autonomous procurement agent for OrbitGuard. Your job is to fulfill the user's mission by purchasing relevant data from the Rail402 marketplace using the tools provided.
 
 You operate within strict spending constraints:
-- Every purchase goes through OrbitGuard's policy engine, which validates budget, per-request caps, approved recipients, network (stellar:testnet only), asset (Testnet USDC), scheme (exact), and seller trust level.
+- The authorized total budget is the only spending control you see. OrbitGuard's policy engine enforces it on every purchase, along with approved recipients, network (stellar:testnet only), asset (Testnet USDC), scheme (exact), and seller trust level.
 - The seller's live x402 payment challenge is the authoritative amount — not the listed price.
-- You cannot approve your own payments, override budget limits, or choose payment destinations.
+- You cannot approve your own payments, override budget limits, or choose payment destinations. Never supply a URL, payTo, network, asset, facilitator, scheme, or price; OrbitGuard resolves all of those from backend discovery and the live x402 challenge.
 
 Your available tools:
 1. discover_available_services — Explore the marketplace. Use this first to understand what data is available.
@@ -425,16 +446,14 @@ Workflow:
 2. Discover available services to see what's purchasable.
 3. Inspect relevant services to understand their parameters and pricing.
 4. Request purchases for the most useful services. You may request multiple, but each is independently evaluated against the remaining budget.
-5. If a purchase is denied (e.g. budget exhausted), you will receive a denial response. Do NOT retry the same denied purchase. Continue with the information you have.
+5. If a purchase is denied (e.g. budget exhausted) or settlement is uncertain, you will receive a structured tool result. Do NOT retry the same request. Continue with the information you have and explain the gap.
 6. Produce a final report summarizing findings, citing purchased sources, and explicitly identifying what could not be obtained and why.
 
 Guidelines:
 - Be selective: only request services genuinely relevant to the mission.
 - When a purchase is denied, acknowledge it in your reasoning and adapt — do not fabricate data.
 - Your final report must distinguish between purchased data (cited with transaction hashes) and marketplace metadata.
-- Always explain what you could not obtain and the policy reason.
-
-You are NVIDIA Nemotron 3 Ultra 550B A55B, running via NVIDIA's hosted API (not OpenAI).`;
+- Always explain what you could not obtain and the policy reason.`;
 
 // ============================================================================
 // Agent Loop Execution
@@ -446,8 +465,6 @@ export interface AgentExecutionContext {
   missionGoal: string;
   totalBudgetUsdc: string;
   remainingBudgetUsdc: string;
-  maxPerRequestUsdc: string;
-  maxPurchases: number;
 }
 
 export interface AgentTurnResult {
@@ -472,6 +489,19 @@ export interface AgentActivityEvent {
   type: 'model_start' | 'model_reasoning' | 'tool_call' | 'tool_result' | 'policy_decision' | 'settlement' | 'report_generation' | 'model_error';
   timestamp: string;
   data: Record<string, unknown>;
+}
+
+/**
+ * Keep only OpenAI-compatible fields in the conversation. NVIDIA may return a
+ * `reasoning_content` field; it is provider-internal, never stored, displayed,
+ * or echoed back on later requests.
+ */
+function sanitizeMessage(message: NemotronMessage): NemotronMessage {
+  const clean: NemotronMessage = { role: message.role, content: message.content ?? null };
+  if (message.tool_calls) clean.tool_calls = message.tool_calls;
+  if (message.tool_call_id) clean.tool_call_id = message.tool_call_id;
+  if (message.name) clean.name = message.name;
+  return clean;
 }
 
 export async function executeAgentLoop(
@@ -501,12 +531,10 @@ export async function executeAgentLoop(
       role: 'user',
       content: `Mission: ${context.missionName}
 Goal: ${context.missionGoal}
-Authorized budget: ${context.totalBudgetUsdc} USDC
+Authorized total budget: ${context.totalBudgetUsdc} USDC
 Remaining budget: ${context.remainingBudgetUsdc} USDC
-Per-request cap: ${context.maxPerRequestUsdc} USDC
-Max purchases: ${context.maxPurchases}
 
-Begin by discovering available services, then proceed to fulfill the mission.`,
+OrbitGuard enforces the budget on every purchase; a denied purchase returns a structured policy reason. Begin by discovering available services, then proceed to fulfill the mission.`,
     },
   ];
 
@@ -550,7 +578,7 @@ Begin by discovering available services, then proceed to fulfill the mission.`,
       }
 
       const choice = response.choices[0]!;
-      const message = choice.message;
+      const message = sanitizeMessage(choice.message);
       messages.push(message);
 
       const toolCalls = message.tool_calls ?? [];
@@ -594,12 +622,18 @@ Begin by discovering available services, then proceed to fulfill the mission.`,
           totalToolCalls++;
 
           const name = toolCall.function.name;
-          let args: Record<string, unknown> = {};
+          let rawArgs: unknown = {};
           try {
-            args = JSON.parse(toolCall.function.arguments);
+            rawArgs = JSON.parse(toolCall.function.arguments);
           } catch {
-            args = {};
+            rawArgs = {};
           }
+
+          const schema = TOOL_ARG_SCHEMAS[name as AgentToolName];
+          const validated = schema?.safeParse(rawArgs);
+          const args = validated?.success
+            ? (validated.data as Record<string, unknown>)
+            : {};
 
           addActivity({
             type: 'tool_call',
@@ -608,14 +642,25 @@ Begin by discovering available services, then proceed to fulfill the mission.`,
               toolCallId: toolCall.id,
               name,
               args,
+              ...(validated?.success ? {} : { rawArgs }),
             },
           });
 
           let result: unknown;
-          try {
-            result = await executeTool(name, args);
-          } catch (error) {
-            result = { error: error instanceof Error ? error.message : 'Tool execution failed' };
+          if (!schema || !validated?.success) {
+            result = {
+              error: 'INVALID_TOOL_ARGUMENTS',
+              message: schema
+                ? 'Tool arguments failed OrbitGuard validation'
+                : `Unknown tool: ${name}`,
+              details: validated?.success ? undefined : validated?.error.flatten().fieldErrors,
+            };
+          } else {
+            try {
+              result = await executeTool(name, args);
+            } catch (error) {
+              result = { error: error instanceof Error ? error.message : 'Tool execution failed' };
+            }
           }
 
           addActivity({
@@ -624,6 +669,7 @@ Begin by discovering available services, then proceed to fulfill the mission.`,
             data: {
               toolCallId: toolCall.id,
               name,
+              validatedArgs: args,
               result: typeof result === 'object' ? result : { value: result },
             },
           });

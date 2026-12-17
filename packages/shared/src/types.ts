@@ -21,10 +21,10 @@ export const USDC_BASE_UNITS_PER_USDC = 10_000_000;
 
 export const MISSION_STATUSES = [
   'DRAFT',
-  'AWAITING_APPROVAL',
   'APPROVED',
   'RUNNING',
   'COMPLETED',
+  'PARTIALLY_COMPLETED',
   'PAUSED',
   'EXPIRED',
   'FAILED',
@@ -61,20 +61,15 @@ export const DENIAL_REASONS = [
   'POLICY_STORE_UNAVAILABLE',
 ] as const;
 
-export const AGENT_MODES = ['extractive', 'ai_assisted'] as const;
-
 /**
  * Rail402 Bazaar trust classifications, weakest to strongest. OrbitGuard never
  * relabels one as another; the level supplied by the marketplace is stored and
- * displayed as-is. Only origin_verified and domain_verified listings are
- * purchasable without an explicit owner approval (see TRUST_NOT_APPROVED).
+ * displayed as-is.
  */
 export const TRUST_LEVELS = ['settled', 'origin_verified', 'domain_verified'] as const;
 
-export const DEFAULT_MISSION_BUDGET_USDC = '0.07';
-export const DEFAULT_PER_REQUEST_CAP_USDC = '0.03';
+export const DEFAULT_MISSION_BUDGET_USDC = '0.01';
 export const MAX_MISSION_BUDGET_USDC = '1.00';
-export const DEFAULT_MAX_PURCHASES = 3;
 export const DEFAULT_MISSION_EXPIRY_MINUTES = 30;
 export const MAX_MISSION_EXPIRY_MINUTES = 120;
 export const MIN_MISSION_EXPIRY_MINUTES = 5;
@@ -119,7 +114,7 @@ export const PositiveIntSchema = z.number().int().positive();
 // Zod Schemas - Domain Objects
 // ============================================================================
 
-export const MissionStatusSchema = z.enum(['DRAFT', 'AWAITING_APPROVAL', 'APPROVED', 'RUNNING', 'COMPLETED', 'PAUSED', 'EXPIRED', 'FAILED']);
+export const MissionStatusSchema = z.enum(['DRAFT', 'APPROVED', 'RUNNING', 'COMPLETED', 'PARTIALLY_COMPLETED', 'PAUSED', 'EXPIRED', 'FAILED']);
 export type MissionStatus = z.infer<typeof MissionStatusSchema>;
 
 export const PaymentStatusSchema = z.enum(['QUOTED', 'RESERVED', 'SIGNING', 'SETTLING', 'SETTLED', 'FAILED', 'UNCERTAIN', 'DENIED']);
@@ -145,9 +140,6 @@ export const DenialReasonSchema = z.enum([
   'POLICY_STORE_UNAVAILABLE',
 ]);
 export type DenialReason = z.infer<typeof DenialReasonSchema>;
-
-export const AgentModeSchema = z.enum(['extractive', 'ai_assisted']);
-export type AgentMode = z.infer<typeof AgentModeSchema>;
 
 export const TrustLevelSchema = z.enum(['settled', 'origin_verified', 'domain_verified']);
 export type TrustLevel = z.infer<typeof TrustLevelSchema>;
@@ -188,17 +180,6 @@ export const DiscoveredServiceSchema = z.object({
 });
 export type DiscoveredService = z.infer<typeof DiscoveredServiceSchema>;
 
-/**
- * Owner-selected service plus per-call parameters, submitted at mission
- * creation. Validated against DiscoveredServiceSchema so a malformed or
- * off-network selection can never enter a mission.
- */
-export const MissionServiceSelectionSchema = DiscoveredServiceSchema.extend({
-  params: z.record(z.string()).default({}),
-  maxCalls: z.number().int().positive().max(10).default(1),
-});
-export type MissionServiceSelection = z.infer<typeof MissionServiceSelectionSchema>;
-
 // ============================================================================
 // Mission Schemas
 // ============================================================================
@@ -225,18 +206,10 @@ export const MissionServiceSchema = z.object({
 export const MissionServicesSchema = z.array(MissionServiceSchema);
 
 export const CreateMissionSchema = z.object({
-  name: z.string().min(1).max(120).default('Research Mission'),
-  goal: z.string().min(10).max(2000),
-  totalBudgetUsdc: usdcAmountField('0.07'),
-  maxPerRequestUsdc: usdcAmountField('0.03'),
-  /** Maximum number of paid service calls the mission may settle. */
-  maxPurchases: z.number().int().min(1).max(5).default(DEFAULT_MAX_PURCHASES),
+  name: z.string().min(1).max(120).optional(),
+  goal: z.string().min(10).max(5000),
+  totalBudgetUsdc: usdcAmountField('0.01'),
   expiryMinutes: z.number().int().min(5).max(120).default(30),
-  /** Services the owner selected from live Bazaar discovery. */
-  services: z.array(MissionServiceSelectionSchema).min(1),
-  /** Legacy/optional: require per-URL domain approval for URL-fetching services. */
-  requireDomainApproval: z.boolean().default(false),
-  note: z.string().max(500).optional(),
 });
 
 export type CreateMissionInput = z.infer<typeof CreateMissionSchema>;
@@ -255,13 +228,10 @@ export const MissionPolicySchema = z.object({
   })),
   approvedPayToAddresses: z.array(z.string().regex(/^G[A-Z0-9]{55}$/)),
   totalBudgetUnits: z.number().int().nonnegative(),
-  maxPerRequestUnits: z.number().int().nonnegative(),
   maxPurchases: z.number().int().min(1).max(5),
-  allowedArticleDomains: z.array(z.string()).optional(),
-  requiresPerUrlApproval: z.boolean(),
   expiresAt: z.string().datetime({ offset: true }),
   maxSuccessfulRequests: z.number().int().positive(),
-  status: z.enum(['DRAFT', 'AWAITING_APPROVAL', 'APPROVED', 'RUNNING', 'COMPLETED', 'PAUSED', 'EXPIRED', 'FAILED']),
+  status: z.enum(['DRAFT', 'APPROVED', 'RUNNING', 'COMPLETED', 'PARTIALLY_COMPLETED', 'PAUSED', 'EXPIRED', 'FAILED']),
   policyVersion: z.number().int().positive(),
   approvedAt: z.string().datetime({ offset: true }).optional(),
 });
@@ -272,12 +242,10 @@ export const MissionSchema = z.object({
   id: z.string().uuid(),
   name: z.string(),
   goal: z.string(),
-  status: z.enum(['DRAFT', 'AWAITING_APPROVAL', 'APPROVED', 'RUNNING', 'COMPLETED', 'PAUSED', 'EXPIRED', 'FAILED']),
+  status: z.enum(['DRAFT', 'APPROVED', 'RUNNING', 'COMPLETED', 'PARTIALLY_COMPLETED', 'PAUSED', 'EXPIRED', 'FAILED']),
   totalBudgetUnits: z.number().int().nonnegative(),
-  maxPerRequestUnits: z.number().int().nonnegative(),
   spentUnits: z.number().int().nonnegative().default(0),
   reservedUnits: z.number().int().nonnegative().default(0),
-  maxPurchases: z.number().int().min(1).max(5).default(3),
   expiresAt: z.string().datetime({ offset: true }),
   createdAt: z.string().datetime({ offset: true }),
   approvedAt: z.string().datetime({ offset: true }).optional(),
@@ -363,6 +331,9 @@ export const ReportSourceSchema = z.object({
   url: z.string().url(),
   sourceDomain: z.string(),
   citationIds: z.array(z.string()),
+  paymentAttemptId: z.string().optional(),
+  transactionHash: z.string().optional(),
+  amountUnits: z.number().optional(),
 });
 
 export type ReportSource = z.infer<typeof ReportSourceSchema>;
@@ -374,7 +345,7 @@ export const ReportSchema = z.object({
   summary: z.string(),
   bodyMarkdown: z.string(),
   sources: z.array(ReportSourceSchema),
-  agentMode: z.enum(['extractive', 'ai_assisted']),
+  agentMode: z.literal('ai_assisted'),
   createdAt: z.string().datetime({ offset: true }),
 });
 
@@ -518,18 +489,14 @@ export function validateStellarTestnetOnly(network: string): void {
 
 export function validateBudgetInputs(data: {
   totalBudgetUsdc: string | number;
-  maxPerRequestUsdc: string | number;
 }): { valid: boolean; errors: string[] } {
   const validationErrors: string[] = [];
   
   const toUnits = (v: string | number): number =>
     typeof v === 'number' ? v : parseUSDC(v);
   const totalUnits = toUnits(data.totalBudgetUsdc);
-  const maxUnits = toUnits(data.maxPerRequestUsdc);
   
   if (totalUnits <= 0) validationErrors.push('Total budget must be positive');
-  if (maxUnits <= 0) validationErrors.push('Per-request cap must be positive');
-  if (maxUnits > totalUnits) validationErrors.push('Per-request cap cannot exceed total budget');
   if (totalUnits > parseUSDC('1.00')) validationErrors.push('Total budget cannot exceed 1.00 USDC for MVP');
   
   return { valid: validationErrors.length === 0, errors: validationErrors };
@@ -541,10 +508,7 @@ export function validateMissionExpiry(minutes: number): { valid: boolean; error?
   return { valid: true };
 }
 
-export function validateMaxArticles(count: number): { valid: boolean; error?: string } {
-  if (count < 1) return { valid: false, error: 'At least 1 article required' };
-  if (count > 2) return { valid: false, error: 'Maximum 2 articles for MVP' };
+export function validateMissionName(name: string): { valid: boolean; error?: string } {
+  if (name.length > 120) return { valid: false, error: 'Mission name too long (max 120 characters)' };
   return { valid: true };
 }
-
-

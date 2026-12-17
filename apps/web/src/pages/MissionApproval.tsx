@@ -9,7 +9,6 @@ import {
   Clock,
   Layers,
   UserCheck,
-  TriangleAlert,
 } from 'lucide-react';
 import { missionsApi } from '../lib/api';
 import type { MissionStatus } from '@orbitguard/shared';
@@ -17,20 +16,14 @@ import { formatUSDC } from '@orbitguard/shared';
 
 const statusConfig: Record<MissionStatus, { label: string; color: string }> = {
   DRAFT: { label: 'Draft', color: 'badge-neutral' },
-  AWAITING_APPROVAL: { label: 'Awaiting Approval', color: 'badge-warning' },
   APPROVED: { label: 'Approved', color: 'badge-success' },
   RUNNING: { label: 'Running', color: 'badge-info' },
   COMPLETED: { label: 'Completed', color: 'badge-success' },
+  PARTIALLY_COMPLETED: { label: 'Partially Completed', color: 'badge-warning' },
   PAUSED: { label: 'Paused', color: 'badge-warning' },
   EXPIRED: { label: 'Expired', color: 'badge-danger' },
   FAILED: { label: 'Failed', color: 'badge-danger' },
 };
-
-function TrustBadge({ trust }: { trust: string }) {
-  if (trust === 'domain_verified') return <span className="badge badge-success">domain verified</span>;
-  if (trust === 'origin_verified') return <span className="badge badge-info">origin verified</span>;
-  return <span className="badge badge-warning">settled only</span>;
-}
 
 export function MissionApproval() {
   const { id } = useParams<{ id: string }>();
@@ -39,11 +32,9 @@ export function MissionApproval() {
   const [loading, setLoading] = useState(true);
   const [approving, setApproving] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [acceptSettled, setAcceptSettled] = useState(false);
 
   useEffect(() => {
     if (id) loadMission();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [id]);
 
   async function loadMission() {
@@ -62,7 +53,7 @@ export function MissionApproval() {
     setApproving(true);
     setError(null);
     try {
-      await missionsApi.approve(id!, acceptSettled);
+      await missionsApi.approve(id!);
       navigate(`/missions/${id}`);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to approve mission');
@@ -100,13 +91,7 @@ export function MissionApproval() {
 
   const config = statusConfig[mission.status as MissionStatus] || statusConfig.DRAFT;
   const total = Number(mission.totalBudgetUnits || 0);
-  const spent = Number(mission.spentUnits || 0);
-  const reserved = Number(mission.reservedUnits || 0);
-  const available = total - spent - reserved;
-  const services: any[] = mission.services ?? [];
-  const settledOnly = services.filter((s) => s.trust === 'settled');
-  const listedTotal = services.reduce((sum: number, s: any) => sum + Number(s.priceUnits || 0), 0);
-  const canApprove = mission.status === 'DRAFT' || mission.status === 'AWAITING_APPROVAL';
+  const available = total - Number(mission.spentUnits || 0) - Number(mission.reservedUnits || 0);
 
   return (
     <div className="max-w-3xl mx-auto space-y-6">
@@ -120,39 +105,34 @@ export function MissionApproval() {
           <span className="page-eyebrow">MISSION / APPROVAL</span>
           <h1 className="page-title">{mission.name}</h1>
           <p className="page-subtitle">
-            Review exactly what the agent intends to buy, from whom, and for how much. Approving
-            enables spending within these limits — nothing else.
+            Review the mission and authorize the spending budget. The AI agent will discover and choose
+            relevant services from the Rail402 marketplace at runtime.
           </p>
         </div>
         <span className={`badge ${config.color} self-end`}>{config.label}</span>
       </div>
 
-      {/* Goal */}
+      {/* Task */}
       <div className="panel p-5">
-        <h3 className="font-medium text-text mb-3">Task</h3>
+        <h3 className="font-medium text-text mb-3">Mission Prompt</h3>
         <p className="text-text-secondary whitespace-pre-wrap">{mission.goal}</p>
-        {mission.note && (
-          <p className="text-sm text-text-muted mt-3 border-t border-border pt-3">
-            Owner note: {mission.note}
-          </p>
-        )}
       </div>
 
       {/* Budget */}
       <div className="panel p-5 space-y-4">
-        <h3 className="font-medium text-text mb-2">Spending limits</h3>
+        <h3 className="font-medium text-text mb-2">Spending Authorization</h3>
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
           <div className="p-3 bg-surface-raised rounded-control">
             <p className="text-xs text-text-secondary">Total budget</p>
             <p className="tabular-nums text-xl font-semibold text-text">{formatUSDC(total)}</p>
           </div>
           <div className="p-3 bg-surface-raised rounded-control">
-            <p className="text-xs text-text-secondary">Max per purchase</p>
-            <p className="tabular-nums text-xl font-semibold text-text">{formatUSDC(mission.maxPerRequestUnits)}</p>
+            <p className="text-xs text-text-secondary">Spent so far</p>
+            <p className="tabular-nums text-xl font-semibold text-text">{formatUSDC(mission.spentUnits || 0)}</p>
           </div>
           <div className="p-3 bg-surface-raised rounded-control">
-            <p className="text-xs text-text-secondary">Max purchases</p>
-            <p className="tabular-nums text-xl font-semibold text-text">{mission.maxPurchases}</p>
+            <p className="text-xs text-text-secondary">Reserved</p>
+            <p className="tabular-nums text-xl font-semibold text-text">{formatUSDC(mission.reservedUnits || 0)}</p>
           </div>
           <div className="p-3 bg-surface-raised rounded-control">
             <p className="text-xs text-text-secondary">Available now</p>
@@ -160,101 +140,29 @@ export function MissionApproval() {
           </div>
         </div>
         <p className="text-sm text-text-secondary">
-          When the budget or the purchase cap is reached, OrbitGuard denies further payments
-          <span className="text-text"> before the Stellar signer is invoked</span>. Every denial is
+          OrbitGuard enforces this budget at payment time. The AI agent's purchase requests are validated
+          against their actual x402 payment requirements. Any purchase exceeding the remaining budget is
+          rejected <span className="font-medium">before the Stellar signer is invoked</span>. Every denial is
           written to the audit ledger.
         </p>
       </div>
 
-      {/* Intended purchases */}
-      <div className="panel p-5 space-y-3">
-        <h3 className="font-medium text-text mb-1">Intended purchases</h3>
-        {services.length === 0 ? (
-          <p className="text-sm text-text-secondary">No services selected.</p>
-        ) : (
-          services.map((s: any) => (
-            <div key={s.id} className="p-3 bg-surface-raised rounded-control space-y-1">
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="font-mono text-sm text-text">{s.serviceKey}</span>
-                <TrustBadge trust={s.trust} />
-                <span className="badge badge-neutral uppercase">{s.resourceType}</span>
-                <span className="badge badge-neutral">
-                  {s.httpMethod}
-                  {s.toolName ? ` · ${s.toolName}` : ''}
-                </span>
-              </div>
-              <p className="text-xs font-mono text-text-secondary break-all">{s.routeTemplate}</p>
-              <div className="flex flex-wrap gap-4 text-xs text-text-muted">
-                <span className="tabular-nums">listed price {formatUSDC(s.priceUnits)} USDC</span>
-                <span className="font-mono break-all">seller {s.payTo}</span>
-                <span>max {s.maxCalls} call(s)</span>
-                {Object.keys(s.params ?? {}).length > 0 && (
-                  <span className="font-mono">
-                    params {JSON.stringify(s.params)}
-                  </span>
-                )}
-              </div>
-            </div>
-          ))
-        )}
-        {services.length > 0 && (
-          <div className="flex justify-between border-t border-border pt-2 text-sm font-medium">
-            <span className="text-text">Listed total</span>
-            <span className="tabular-nums text-text">{formatUSDC(listedTotal)} USDC</span>
-          </div>
-        )}
-        <p className="text-xs text-text-muted">
-          Listed prices are discovery metadata. At purchase time the seller's live x402 challenge is
-          the authoritative amount; OrbitGuard re-validates network, asset, recipient, trust and caps
-          against it before signing.
-        </p>
-      </div>
-
-      {/* Settled trust warning */}
-      {settledOnly.length > 0 && (
-        <div className="panel p-5 border-warning/30 bg-warning/5 space-y-3">
-          <div className="flex items-center gap-2 text-warning">
-            <TriangleAlert className="w-5 h-5" />
-            <span className="font-medium">
-              {settledOnly.length} selected listing(s) have only "settled" trust
-            </span>
-          </div>
-          <p className="text-sm text-text-secondary">
-            A "settled" listing has been paid for on-chain but not verified against the seller's
-            domain or origin. OrbitGuard will deny purchases from these listings unless you
-            explicitly accept them here.
-          </p>
-          <label className="flex items-start gap-3 cursor-pointer">
-            <input
-              type="checkbox"
-              className="w-4 h-4 mt-0.5 accent-warning border-border bg-surface-raised rounded-control"
-              checked={acceptSettled}
-              onChange={(e) => setAcceptSettled(e.target.checked)}
-            />
-            <span className="text-sm text-text">
-              I understand the risk and accept settled-only listings for this mission
-            </span>
-          </label>
-        </div>
-      )}
-
-      {/* Permissions summary */}
+      {/* What approval grants */}
       <div className="panel p-5 space-y-3">
         <h3 className="font-medium text-text mb-1">What approval grants</h3>
         <div className="flex items-center gap-3 p-3 bg-surface-raised rounded-control">
           <Shield className="w-5 h-5 text-accent" />
           <p className="text-sm text-text-secondary">
             Pre-signing policy enforcement: every x402 challenge is checked against this mission's
-            budget, caps, seller approvals and trust rules before the signer runs.
+            budget, network (stellar:testnet), asset (Testnet USDC), scheme (exact), and approved recipients
+            before the signer runs.
           </p>
         </div>
         <div className="flex items-center gap-3 p-3 bg-surface-raised rounded-control">
           <UserCheck className="w-5 h-5 text-info" />
           <p className="text-sm text-text-secondary">
-            Seller recipients approved: {services.length > 0
-              ? [...new Set(services.map((s: any) => s.payTo))].length
-              : 0}{' '}
-            address(es)
+            The AI agent will discover services from the live Rail402 Testnet Bazaar at runtime
+            and choose which to purchase based on your mission prompt.
           </p>
         </div>
         <div className="flex items-center gap-3 p-3 bg-surface-raised rounded-control">
@@ -278,10 +186,10 @@ export function MissionApproval() {
           <ArrowLeft className="w-4 h-4" />
           Back to missions
         </Link>
-        {canApprove ? (
+        {mission.status === 'DRAFT' ? (
           <button
             onClick={handleApprove}
-            disabled={approving || (settledOnly.length > 0 && !acceptSettled)}
+            disabled={approving}
             className="btn-primary flex-1"
           >
             {approving ? (
@@ -313,8 +221,9 @@ export function MissionApproval() {
       )}
 
       <p className="text-xs text-text-muted text-center">
-        Approving enables the agent to make paid calls within these limits. The agent never receives
-        a general wallet — only the purchasing permissions defined above.
+        Approving authorizes OrbitGuard to let the AI agent perform this mission and request purchases
+        from available marketplace services, subject to this total spending budget and OrbitGuard's
+        backend payment policies.
       </p>
     </div>
   );

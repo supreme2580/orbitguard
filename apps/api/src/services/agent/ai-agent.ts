@@ -15,10 +15,29 @@ import {
   PolicyDeniedError,
   PaymentStatusUncertainError,
 } from '../x402';
-import { NemotronClient, executeAgentLoop, type ModelServiceInfo, type PurchaseServiceResult, type InspectServiceResult, type DiscoverServicesResult } from '../llm/nemotron';
-import type { AgentActivityEvent, AgentExecutionContext } from '../llm/nemotron';
-import { formatUSDC, type TrustLevel, type ResourceType } from '@orbitguard/shared';
+import {
+  NemotronClient,
+  executeAgentLoop,
+  type AgentExecutionContext,
+  type AgentActivityEvent,
+  type ModelServiceInfo,
+  type PurchaseServiceResult,
+  type InspectServiceResult,
+  type DiscoverServicesResult,
+} from '../llm/nemotron';
+export type { AgentActivityEvent, AgentExecutionContext } from '../llm/nemotron';
+import { formatUSDC } from '@orbitguard/shared';
 import { rail402Provider } from '../providers/rail402/rail402.provider';
+import { approveRecipient, registerMissionService } from '../policy';
+
+function isStringRecord(value: unknown): value is Record<string, string> {
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    !Array.isArray(value) &&
+    Object.values(value).every((v) => typeof v === 'string')
+  );
+}
 
 /**
  * Execute an AI-assisted mission where Nemotron drives the procurement decisions.
@@ -30,6 +49,7 @@ export async function executeAiMission(missionId: string, userLlmApiKey?: string
   error?: string;
   paymentAttemptIds: string[];
   activityTrace: AgentActivityEvent[];
+  runId: string;
 }> {
   const paymentAttemptIds: string[] = [];
   const runId = generateId();
@@ -77,16 +97,10 @@ export async function executeAiMission(missionId: string, userLlmApiKey?: string
   try {
     const mission = await db.query.missions.findFirst({
       where: eq(schema.missions.id, missionId),
-      with: { services: true },
     });
     if (!mission) throw new Error('Mission not found');
     if (mission.status !== 'APPROVED' && mission.status !== 'RUNNING') {
       throw new Error(`Mission status ${mission.status} cannot run`);
-    }
-
-    const services = mission.services.filter((s) => s.enabled);
-    if (services.length === 0) {
-      throw new Error('Mission has no enabled services');
     }
 
     await db
@@ -99,8 +113,8 @@ export async function executeAiMission(missionId: string, userLlmApiKey?: string
       runId,
       'MISSION_STARTED',
       'SUCCESS',
-      `AI-assisted mission started with ${services.length} approved service(s)`,
-      { services: services.map((s) => s.serviceKey), agentMode: 'ai_assisted' }
+      `AI mission started: ${mission.name}`,
+      { missionName: mission.name, agentMode: 'ai_assisted' }
     );
 
     // Create Nemotron client (user key overrides server default)
@@ -116,44 +130,52 @@ export async function executeAiMission(missionId: string, userLlmApiKey?: string
       throw new Error('Nemotron client not configured. Provide an NVIDIA API key or configure LLM_API_KEY on the server.');
     }
 
-    // Build tool executor that uses the REAL guarded payment path
+    // Build tool executor. The model may only name a service and supply call
+    // parameters. Every URL, recipient, asset, network, scheme, and amount is
+    // resolved by OrbitGuard from backend discovery before signing.
     const toolExecutor = async (name: string, args: Record<string, unknown>): Promise<unknown> => {
       switch (name) {
         case 'discover_available_services': {
-          const query = (args.query as string) || '';
-          const result = await discoverServices(missionId, query);
+          const query = typeof args.query === 'string' ? args.query : '';
+          const result = await discoverServices(query);
           addActivity({
             type: 'tool_result',
             timestamp: new Date().toISOString(),
-            data: { tool: name, result: { count: result.count } },
+            data: {
+              name,
+              validatedArgs: { query },
+              result: { count: result.count, serviceKeys: result.services.map((s) => s.serviceKey) },
+            },
           });
           return result;
         }
 
         case 'inspect_service': {
-          const serviceKey = args.serviceKey as string;
-          const result = await inspectService(missionId, serviceKey);
+          const serviceKey = typeof args.serviceKey === 'string' ? args.serviceKey : '';
+          const result = await inspectService(serviceKey);
           addActivity({
             type: 'tool_result',
             timestamp: new Date().toISOString(),
-            data: { tool: name, result },
+            data: { name, validatedArgs: { serviceKey }, result },
           });
           return result;
         }
 
         case 'purchase_service': {
-          const serviceKey = args.serviceKey as string;
-          const parameters = (args.parameters as Record<string, string>) || {};
-          const result = await purchaseService(missionId, runId, serviceKey, parameters, paymentAttemptIds);
-          paymentAttemptIds.push(result.paymentAttemptId);
-          
+          const serviceKey = typeof args.serviceKey === 'string' ? args.serviceKey : '';
+          const parameters = isStringRecord(args.parameters) ? args.parameters : {};
+          const result = await purchaseService(missionId, serviceKey, parameters);
+          if (result.paymentAttemptId) paymentAttemptIds.push(result.paymentAttemptId);
+
           addActivity({
             type: 'policy_decision',
             timestamp: new Date().toISOString(),
             data: {
               serviceKey,
+              validatedArgs: { serviceKey, parameters },
               status: result.status,
               denialCode: result.denialCode,
+              denialMessage: result.denialMessage,
               amountUnits: result.amountUnits,
               transactionHash: result.transactionHash,
             },
@@ -165,6 +187,7 @@ export async function executeAiMission(missionId: string, userLlmApiKey?: string
               timestamp: new Date().toISOString(),
               data: {
                 serviceKey,
+                validatedArgs: { serviceKey, parameters },
                 transactionHash: result.transactionHash,
                 amountUnits: result.amountUnits,
                 chainVerified: result.chainVerified,
@@ -189,33 +212,44 @@ export async function executeAiMission(missionId: string, userLlmApiKey?: string
       missionGoal: mission.goal,
       totalBudgetUsdc: formatUSDC(mission.totalBudgetUnits),
       remainingBudgetUsdc: budget?.available || formatUSDC(mission.totalBudgetUnits - mission.spentUnits - mission.reservedUnits),
-      maxPerRequestUsdc: formatUSDC(mission.maxPerRequestUnits),
-      maxPurchases: mission.maxPurchases,
     };
 
     // Execute the agent loop
     const result = await executeAgentLoop(nemotron, context, toolExecutor, {
-      maxTurns: 15,
-      maxToolCalls: 20,
+      maxTurns: 20,
+      maxToolCalls: 30,
       onActivity: addActivity,
     });
 
-    if (!result.success) {
+    const attempts = await db.query.paymentAttempts.findMany({
+      where: eq(schema.paymentAttempts.missionId, missionId),
+    });
+    const settledAttempts = attempts.filter((a) => a.status === 'SETTLED');
+    const hadProblems = attempts.some((a) =>
+      ['DENIED', 'UNCERTAIN', 'FAILED'].includes(a.status)
+    );
+
+    // A failed model/provider run is only a partial success if real purchases
+    // were already settled. Without them the mission is honestly FAILED.
+    if (!result.success && settledAttempts.length === 0) {
       await failMission(missionId, runId, result.error ?? 'Agent execution failed');
       return {
         success: false,
         error: result.error ?? 'Agent execution failed',
         paymentAttemptIds,
         activityTrace: result.activityTrace,
+        runId,
       };
     }
 
-    // Generate the final report with activity trace
+    // Generate the report from the actual ledger and the model's explanation.
     const reportId = await generateAiReport(missionId, runId, mission, result.report, result.activityTrace);
+    const partial = !result.success || hadProblems || settledAttempts.length === 0;
+    const finalStatus = partial ? 'PARTIALLY_COMPLETED' : 'COMPLETED';
 
     await db
       .update(schema.missions)
-      .set({ status: 'COMPLETED', completedAt: nowISO(), reportId })
+      .set({ status: finalStatus, completedAt: nowISO(), reportId })
       .where(eq(schema.missions.id, missionId));
 
     await db
@@ -226,10 +260,12 @@ export async function executeAiMission(missionId: string, userLlmApiKey?: string
     await logEvent(
       missionId,
       runId,
-      'MISSION_COMPLETED',
+      partial ? 'MISSION_PARTIALLY_COMPLETED' : 'MISSION_COMPLETED',
       'SUCCESS',
-      `AI-assisted mission completed`,
-      { reportId, paymentAttempts: paymentAttemptIds.length }
+      partial
+        ? `Mission partially completed: ${settledAttempts.length} settled purchase(s), ledger problems recorded`
+        : 'AI mission completed',
+      { reportId, paymentAttemptIds: paymentAttemptIds.length, status: finalStatus }
     );
 
     return {
@@ -237,6 +273,7 @@ export async function executeAiMission(missionId: string, userLlmApiKey?: string
       reportId,
       paymentAttemptIds,
       activityTrace: result.activityTrace,
+      runId,
     };
   } catch (error) {
     await failMission(
@@ -249,79 +286,67 @@ export async function executeAiMission(missionId: string, userLlmApiKey?: string
       error: error instanceof Error ? error.message : 'Unknown error',
       paymentAttemptIds,
       activityTrace,
+      runId,
     };
   }
 }
 
 /**
- * Discover services from the live Rail402 Bazaar, filtered to mission-approved services.
+ * Discover services from the live Rail402 Bazaar.
+ * No pre-filtering - the agent sees the full catalog and decides what's relevant.
  */
-async function discoverServices(missionId: string, query?: string): Promise<DiscoverServicesResult> {
-  let services;
-  if (query && query.trim()) {
-    services = await rail402Provider.search(query.trim(), 50);
-  } else {
-    services = await rail402Provider.discover({ limit: 100 });
-  }
+async function discoverServices(query?: string): Promise<DiscoverServicesResult> {
+  const services = query?.trim()
+    ? await rail402Provider.search(query.trim(), 50)
+    : await rail402Provider.discover({ limit: 100 });
 
-  // Filter to only mission-approved services (owner-selected at creation, enabled at approval)
-  const mission = await db.query.missions.findFirst({
-    where: eq(schema.missions.id, missionId),
-    with: { services: true },
-  });
-
-  const approvedKeys = new Set(
-    mission?.services
-      .filter(s => s.enabled)
-      .map(s => s.serviceKey) || []
-  );
-
-  const modelServices: ModelServiceInfo[] = services
-    .filter(s => approvedKeys.has(s.serviceKey))
-    .map(s => ({
-      serviceKey: s.serviceKey,
-      resourceUrl: s.resourceUrl,
-      resourceType: s.resourceType,
-      method: s.method,
-      toolName: s.toolName,
-      description: s.description,
-      priceUnits: s.priceUnits,
-      trust: s.trust,
-      inputExample: s.inputExample as Record<string, unknown> | undefined,
-    }));
+  const modelServices: ModelServiceInfo[] = services.map((s) => ({
+    serviceKey: s.serviceKey,
+    resourceUrl: s.resourceUrl,
+    resourceType: s.resourceType,
+    method: s.method,
+    toolName: s.toolName,
+    description: s.description,
+    priceUnits: s.priceUnits,
+    trust: s.trust,
+    inputExample: s.inputExample as Record<string, unknown> | undefined,
+  }));
 
   return { services: modelServices, count: modelServices.length };
 }
 
 /**
- * Inspect a specific approved service in detail.
+ * Inspect a specific service in detail from the live catalog.
  */
-async function inspectService(missionId: string, serviceKey: string): Promise<InspectServiceResult | { error: string }> {
-  const mission = await db.query.missions.findFirst({
-    where: eq(schema.missions.id, missionId),
-    with: { services: true },
-  });
+async function inspectService(serviceKey: string): Promise<InspectServiceResult | { error: string }> {
+  const services = await rail402Provider.discover({ limit: 200 });
+  const svc = services.find((s) => s.serviceKey === serviceKey);
 
-  const svc = mission?.services.find(s => s.serviceKey === serviceKey && s.enabled);
   if (!svc) {
-    return { error: `Service ${serviceKey} not found or not approved for this mission` };
+    return { error: `Service ${serviceKey} not found in Rail402 catalog` };
   }
 
   return {
     serviceKey: svc.serviceKey,
-    resourceUrl: svc.routeTemplate,
-    resourceType: svc.resourceType as ResourceType,
-    method: svc.httpMethod,
+    resourceUrl: svc.resourceUrl,
+    resourceType: svc.resourceType,
+    method: svc.method,
     toolName: svc.toolName ?? undefined,
-    description: 'Approved mission service',
+    description: svc.description,
     priceUnits: svc.priceUnits,
-    trust: svc.trust as TrustLevel,
-    inputExample: JSON.parse(svc.params || '{}'),
+    trust: svc.trust,
+    inputExample: toModelInputExample(svc.inputExample),
     payTo: svc.payTo,
-    asset: 'CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA',
-    network: 'stellar:testnet',
-    scheme: 'exact',
+    asset: svc.asset,
+    network: svc.network,
+    scheme: svc.scheme,
   };
+}
+
+function toModelInputExample(value: unknown): Record<string, unknown> | undefined {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : undefined;
 }
 
 /**
@@ -330,48 +355,81 @@ async function inspectService(missionId: string, serviceKey: string): Promise<In
  */
 async function purchaseService(
   missionId: string,
-  runId: string,
   serviceKey: string,
-  parameters: Record<string, string>,
-  _paymentAttemptIds: string[]
+  parameters: Record<string, string>
 ): Promise<PurchaseServiceResult> {
-  const mission = await db.query.missions.findFirst({
-    where: eq(schema.missions.id, missionId),
-    with: { services: true },
-  });
+  // Resolve the listing from backend discovery. The model never supplies the
+  // URL, payTo, asset, network, scheme, or price.
+  const services = await rail402Provider.discover({ limit: 200 });
+  const svc = services.find((s) => s.serviceKey === serviceKey);
 
-  const svc = mission?.services.find(s => s.serviceKey === serviceKey && s.enabled);
   if (!svc) {
     return {
       success: false,
       paymentAttemptId: '',
       status: 'error',
-      error: `Service ${serviceKey} not approved for this mission`,
+      error: `Service ${serviceKey} not found in Rail402 catalog`,
     };
   }
 
-  // Check call limit
-  const callCountResult = await db.select({ count: sql<number>`count(*)` })
-    .from(schema.paymentAttempts)
-    .where(and(
-      eq(schema.paymentAttempts.missionId, missionId),
-      eq(schema.paymentAttempts.serviceKey, serviceKey),
-      eq(schema.paymentAttempts.status, 'SETTLED')
-    ));
-  
-  const callCount = callCountResult[0]?.count ?? 0;
-  if (callCount >= svc.maxCalls) {
+  // `settled` is the weakest Bazaar trust level and is never accepted, even
+  // when the model asks for it. Denied before the signer is invoked.
+  if (svc.trust === 'settled') {
     return {
       success: false,
       paymentAttemptId: '',
-      status: 'error',
-      error: `Service ${serviceKey} call limit (${svc.maxCalls}) reached`,
+      status: 'denied',
+      denialCode: 'TRUST_NOT_APPROVED',
+      denialMessage: `Listing trust "settled" is not approved for autonomous purchasing`,
     };
   }
 
-  // Build the request for the service
-  let resourceUrl = svc.routeTemplate;
-  let httpMethod = svc.httpMethod;
+  // Backend-owned execution limit, not a user-configured control.
+  const callCountResult = await db
+    .select({ count: sql<number>`count(*)` })
+    .from(schema.paymentAttempts)
+    .where(
+      and(
+        eq(schema.paymentAttempts.missionId, missionId),
+        eq(schema.paymentAttempts.serviceKey, serviceKey),
+        eq(schema.paymentAttempts.status, 'SETTLED')
+      )
+    );
+  if ((callCountResult[0]?.count ?? 0) >= 3) {
+    return {
+      success: false,
+      paymentAttemptId: '',
+      status: 'denied',
+      denialCode: 'REQUEST_LIMIT_REACHED',
+      denialMessage: `Service ${serviceKey} call limit reached for this mission`,
+    };
+  }
+
+  // Allowlist the exact backend-discovered listing and approve its (origin,
+  // payTo) pair before the guarded payment re-validates the live challenge.
+  await registerMissionService(
+    missionId,
+    {
+      serviceKey: svc.serviceKey,
+      resourceUrl: svc.resourceUrl,
+      resourceType: svc.resourceType,
+      method: svc.method,
+      toolName: svc.toolName ?? undefined,
+      trust: svc.trust,
+      priceUnits: svc.priceUnits,
+      payTo: svc.payTo,
+      sellerOwner: svc.sellerOwner,
+      listingId: svc.listingId,
+    },
+    parameters
+  );
+  const origin = new URL(svc.resourceUrl).origin;
+  await approveRecipient({ missionId, providerOrigin: origin, publicAddress: svc.payTo });
+
+  // Build the request from the backend listing; only the call parameters come
+  // from the model.
+  let resourceUrl = svc.resourceUrl;
+  let httpMethod = svc.method;
   let body: unknown = undefined;
 
   if (svc.resourceType === 'mcp') {
@@ -382,10 +440,10 @@ async function purchaseService(
       method: 'tools/call',
       params: { name: svc.toolName ?? svc.serviceKey, arguments: parameters },
     };
-  } else if (svc.httpMethod === 'POST') {
+  } else if (svc.method === 'POST') {
     body = parameters;
   } else {
-    const entries = Object.entries(parameters).filter(([, v]) => v !== undefined && v !== '');
+    const entries = Object.entries(parameters).filter(([, v]) => v !== '');
     if (entries.length > 0) {
       const qs = new URLSearchParams(Object.fromEntries(entries)).toString();
       const joiner = resourceUrl.includes('?') ? '&' : '?';
@@ -406,17 +464,21 @@ async function purchaseService(
       body,
     });
 
+    const attempt = result.paymentAttemptId
+      ? await db.query.paymentAttempts.findFirst({
+          where: eq(schema.paymentAttempts.id, result.paymentAttemptId),
+        })
+      : undefined;
+
     if (!result.success) {
-      // Check if it was a policy denial (already logged with attempt ID)
-      const attempt = await db.query.paymentAttempts.findFirst({
-        where: eq(schema.paymentAttempts.id, result.paymentAttemptId),
-      });
       return {
         success: false,
         paymentAttemptId: result.paymentAttemptId,
         status: attempt?.status === 'DENIED' ? 'denied' : 'error',
         denialCode: attempt?.denialCode ?? undefined,
-        denialMessage: attempt?.denialCode ? `Denied by policy: ${attempt.denialCode}` : result.error,
+        denialMessage: attempt?.denialCode
+          ? `Denied by OrbitGuard policy: ${attempt.denialCode}`
+          : result.error,
         transactionHash: attempt?.transactionHash ?? undefined,
         amountUnits: attempt?.amountUnits ?? undefined,
       };
@@ -426,20 +488,23 @@ async function purchaseService(
       success: true,
       paymentAttemptId: result.paymentAttemptId,
       status: 'settled',
-      transactionHash: result.transactionHash ?? undefined,
-      chainVerified: true,
-      amountUnits: 0, // Will be filled from attempt
+      transactionHash: result.transactionHash ?? attempt?.transactionHash ?? undefined,
+      chainVerified: attempt?.chainVerified ?? true,
+      amountUnits: attempt?.amountUnits ?? 0,
       responseData: result.responseData,
     };
   } catch (error) {
     if (error instanceof PolicyDeniedError) {
+      const attempt = await db.query.paymentAttempts.findFirst({
+        where: eq(schema.paymentAttempts.id, error.paymentAttemptId),
+      });
       return {
         success: false,
         paymentAttemptId: error.paymentAttemptId,
         status: 'denied',
         denialCode: error.code,
         denialMessage: `Purchase denied by OrbitGuard policy: ${error.code}`,
-        amountUnits: 0,
+        amountUnits: attempt?.amountUnits ?? 0,
       };
     }
     if (error instanceof PaymentStatusUncertainError) {
@@ -550,16 +615,24 @@ async function generateAiReport(
         }
         break;
       case 'tool_call':
-        activityLines.push(`- **${time}** Executing ${String(d.name)}...`);
+        activityLines.push(
+          `- **${time}** Nemotron called \`${String(d.name)}\` with validated args: \`${JSON.stringify(d.args ?? {}).slice(0, 400)}\``
+        );
         break;
       case 'tool_result':
-        activityLines.push(`- **${time}** ${String(d.name)} returned`);
+        activityLines.push(
+          `- **${time}** Backend tool \`${String(d.name)}\` returned${d.validatedArgs ? ` for args \`${JSON.stringify(d.validatedArgs).slice(0, 300)}\`` : ''}`
+        );
         break;
       case 'policy_decision':
-        activityLines.push(`- **${time}** Policy: ${String(d.status ?? '').toUpperCase()}${d.denialCode ? ` (${String(d.denialCode)})` : ''}`);
+        activityLines.push(
+          `- **${time}** OrbitGuard policy: ${String(d.status ?? '').toUpperCase()}${d.denialCode ? ` (${String(d.denialCode)})` : ''}${d.denialMessage ? ` — ${String(d.denialMessage)}` : ''}`
+        );
         break;
       case 'settlement':
-        activityLines.push(`- **${time}** SETTLED: ${String(d.transactionHash ?? '').slice(0, 16)}... (${formatUSDC(Number(d.amountUnits) || 0)} USDC)`);
+        activityLines.push(
+          `- **${time}** SETTLED: \`${String(d.transactionHash ?? '').slice(0, 16)}...\` (${formatUSDC(Number(d.amountUnits) || 0)} USDC)`
+        );
         break;
       case 'report_generation':
         activityLines.push(`- **${time}** Report generation`);
@@ -581,9 +654,23 @@ async function generateAiReport(
   lines.push('');
   lines.push(mission.goal);
   lines.push('');
-  lines.push('## AI Agent Report');
+  lines.push('## Model Findings and Explanation of Gaps');
   lines.push('');
-  lines.push(aiReport);
+  lines.push(aiReport || '_The model produced no final explanation. Limitations are listed below from the recorded tool outcomes._');
+  lines.push('');
+  lines.push('## Validated Tool Calls');
+  lines.push('');
+  const modelToolCalls = activityTrace.filter((e) => e.type === 'tool_call');
+  if (modelToolCalls.length === 0) {
+    lines.push('_No tool calls were recorded._');
+  } else {
+    modelToolCalls.forEach((event, i) => {
+      const d = event.data as Record<string, unknown>;
+      lines.push(
+        `${i + 1}. \`${String(d.name)}\` — args: \`${JSON.stringify(d.args ?? {}).slice(0, 500)}\``
+      );
+    });
+  }
   lines.push('');
   lines.push(...activityLines);
   lines.push('');
@@ -661,7 +748,7 @@ async function generateAiReport(
     id: reportId,
     missionId,
     title: mission.name,
-    summary: `AI-assisted mission: ${settledAttempts.length} settled, ${deniedAttempts.length} denied`,
+    summary: `AI mission: ${settledAttempts.length} settled, ${deniedAttempts.length} denied`,
     bodyMarkdown: lines.join('\n'),
     sources: JSON.stringify(sources),
     agentMode: 'ai_assisted',
@@ -682,6 +769,3 @@ async function failMission(missionId: string, runId: string, reason: string): Pr
     .set({ status: 'FAILED' })
     .where(eq(schema.missions.id, missionId));
 }
-
-// Re-export types from nemotron for convenience
-export type { AgentActivityEvent, AgentExecutionContext };

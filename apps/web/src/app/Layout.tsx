@@ -1,8 +1,8 @@
 import { Outlet, NavLink, useLocation } from 'react-router-dom';
-import { LayoutDashboard, Server, Activity, Settings, Copy, ChevronRight, Shield } from 'lucide-react';
+import { LayoutDashboard, Server, Activity, Settings, Copy, ChevronRight, Shield, Menu, X } from 'lucide-react';
 import { useWalletStore } from '../hooks/useWalletStore';
 import { shortAddress } from '@orbitguard/shared';
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 
 const navigation = [
   { path: '/missions', label: 'Missions', icon: LayoutDashboard },
@@ -12,6 +12,7 @@ const navigation = [
 
 export function Layout() {
   const location = useLocation();
+  const [sidebarOpen, setSidebarOpen] = useState(false);
   const { 
     connected, 
     publicAddress, 
@@ -22,11 +23,31 @@ export function Layout() {
   useEffect(() => {
     fetchWallet();
   }, [fetchWallet]);
+
+  // Close the mobile drawer whenever the route changes.
+  useEffect(() => {
+    setSidebarOpen(false);
+  }, [location.pathname]);
   
   return (
     <div className="min-h-screen bg-bg">
-      {/* Sidebar */}
-      <aside className="sidebar flex flex-col" role="navigation" aria-label="Main navigation">
+      {sidebarOpen && (
+        <button
+          type="button"
+          className="fixed inset-0 z-40 bg-black/60 lg:hidden"
+          aria-label="Close navigation"
+          onClick={() => setSidebarOpen(false)}
+        />
+      )}
+
+      {/* Sidebar: drawer on mobile, fixed rail on desktop */}
+      <aside
+        className={`sidebar flex flex-col transition-transform duration-fast lg:translate-x-0 ${
+          sidebarOpen ? 'translate-x-0' : '-translate-x-full'
+        }`}
+        role="navigation"
+        aria-label="Main navigation"
+      >
         {/* Logo/Brand */}
         <div className="flex items-center gap-3 px-5 py-6 border-b border-border">
           <div className="flex items-center gap-2">
@@ -36,6 +57,14 @@ export function Layout() {
           <span className="ml-auto px-2 py-0.5 text-xs font-medium text-accent bg-accent/10 border border-accent/20 rounded-control">
             TESTNET
           </span>
+          <button
+            type="button"
+            className="btn-ghost p-1.5 lg:hidden"
+            aria-label="Close navigation"
+            onClick={() => setSidebarOpen(false)}
+          >
+            <X className="w-4 h-4" aria-hidden="true" />
+          </button>
         </div>
         
         {/* Navigation */}
@@ -47,6 +76,7 @@ export function Layout() {
               <NavLink
                 key={item.path}
                 to={item.path}
+                onClick={() => setSidebarOpen(false)}
                 className={`flex items-center gap-3 px-3 py-2.5 rounded-control transition-colors duration-fast ${
                   isActive
                     ? 'bg-accent/10 text-accent border border-accent/20'
@@ -108,7 +138,15 @@ export function Layout() {
       
       {/* Header */}
       <header className="header" role="banner">
-        <div className="flex items-center gap-4">
+        <div className="flex items-center gap-3">
+          <button
+            type="button"
+            className="btn-ghost p-2 lg:hidden"
+            aria-label="Open navigation"
+            onClick={() => setSidebarOpen(true)}
+          >
+            <Menu className="w-5 h-5" aria-hidden="true" />
+          </button>
           <span className="text-xs font-medium text-text-muted uppercase tracking-wider">
             STELLAR TESTNET
           </span>
@@ -125,7 +163,7 @@ export function Layout() {
       </header>
       
       {/* Main Content */}
-      <main className="main-content" role="main">
+      <main className="main-content lg:pl-sidebar" role="main">
         <div className="page-container">
           <Outlet />
         </div>
