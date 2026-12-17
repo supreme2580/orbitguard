@@ -5,6 +5,10 @@
  * service through the guarded x402 client and turning the purchased data into
  * a cited report with an itemized payment receipt.
  *
+ * Two modes:
+ * - extractive: deterministic workflow executing owner-approved services in order
+ * - ai_assisted: Nemotron 3 Ultra drives service selection and purchase decisions
+ *
  * The agent has NO direct access to payments, secrets, or arbitrary HTTP:
  * every paid request goes through executeGuardedPayment(), which enforces the
  * mission policy BEFORE the Stellar signer is invoked. The agent is therefore
@@ -29,6 +33,11 @@ import {
 } from '../x402';
 import type { MissionStatus } from '@orbitguard/shared';
 import { formatUSDC } from '@orbitguard/shared';
+import type { AgentActivityEvent } from '../llm/nemotron';
+
+// Re-export AI agent
+export { executeAiMission } from './ai-agent';
+export type { AgentExecutionContext } from './ai-agent';
 
 // ============================================================================
 // Types
@@ -46,6 +55,7 @@ export interface AgentRunResult {
   reportId?: string;
   error?: string;
   paymentAttemptIds: string[];
+  activityTrace?: AgentActivityEvent[];
 }
 
 interface PurchasedResource {

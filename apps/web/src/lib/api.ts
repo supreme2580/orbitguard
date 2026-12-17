@@ -52,7 +52,7 @@ export class ApiError extends Error {
   }
 }
 
-// Missions
+// Missions API with agent mode support
 export const missionsApi = {
   list: (params?: { page?: number; pageSize?: number; status?: string }) => {
     const search = new URLSearchParams();
@@ -82,7 +82,11 @@ export const missionsApi = {
       body: JSON.stringify({ allowSettledListings }),
     }),
   
-  run: (id: string) => request<any>(`/missions/${id}/run`, { method: 'POST' }),
+  run: (id: string, agentMode?: 'extractive' | 'ai_assisted', userLlmApiKey?: string) => 
+    request<any>(`/missions/${id}/run`, {
+      method: 'POST',
+      body: JSON.stringify({ agentMode, userLlmApiKey }),
+    }),
   
   pause: (id: string) => request<any>(`/missions/${id}/pause`, { method: 'POST' }),
   
@@ -174,3 +178,24 @@ export const networkApi = {
   wallet: () => request<any>('/wallet'),
   health: () => request<any>('/health'),
 };
+
+// AI Provider
+export interface AiProviderStatus {
+  provider: string;
+  model: string;
+  baseUrl: string;
+  defaultProviderAvailable: boolean;
+  defaultProviderConfigured: boolean;
+  notice: string;
+  budgetNotice: string;
+}
+
+export const aiApi = {
+  getProviderStatus: () => request<AiProviderStatus>('/ai/provider'),
+  validateKey: (apiKey: string) => request<{ valid: boolean; model: string }>('/ai/validate-key', {
+    method: 'POST',
+    body: JSON.stringify({ apiKey }),
+  }),
+};
+
+

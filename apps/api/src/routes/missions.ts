@@ -18,7 +18,7 @@ import {
   formatUSDC,
 } from '@orbitguard/shared';
 import { createMissionPolicy, persistMissionServices, approveDomain, rejectDomain, getMissionBudget, startMission, pauseMission, resumeMission, endMission } from '../services/policy';
-import { executeMission, resumeMissionAfterApproval } from '../services/agent';
+import { executeMission, executeAiMission, resumeMissionAfterApproval } from '../services/agent';
 import { checkTestnetSetup } from '../services/stellar';
 import { getReportByMission, exportReportToMarkdown, exportReportToJSON } from '../services/reports';
 
@@ -338,6 +338,7 @@ export async function missionsRoutes(app: FastifyInstance) {
   // Start mission execution
   app.post('/api/missions/:id/run', async (request, reply) => {
     const { id } = request.params as { id: string };
+    const body = (request.body ?? {}) as { agentMode?: 'extractive' | 'ai_assisted'; userLlmApiKey?: string };
     
     // Rate limit
     const ip = request.ip || 'unknown';
@@ -379,9 +380,23 @@ export async function missionsRoutes(app: FastifyInstance) {
     // Start fresh execution
     await startMission(id);
     
-    const result = await executeMission(id);
+    const agentMode = body.agentMode ?? 'extractive';
+    const userLlmApiKey = body.userLlmApiKey;
     
-    return { success: result.success, reportId: result.reportId, paymentAttemptIds: result.paymentAttemptIds, error: result.error };
+    let result;
+    if (agentMode === 'ai_assisted') {
+      result = await executeAiMission(id, userLlmApiKey);
+    } else {
+      result = await executeMission(id);
+    }
+    
+    return { 
+      success: result.success, 
+      reportId: result.reportId, 
+      paymentAttemptIds: result.paymentAttemptIds, 
+      error: result.error,
+      activityTrace: result.activityTrace,
+    };
   });
   
   // Pause mission

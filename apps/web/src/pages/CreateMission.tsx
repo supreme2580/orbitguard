@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { ArrowLeft, Loader2, AlertCircle, CheckCircle, Info, Search, ShieldCheck } from 'lucide-react';
-import { missionsApi, servicesApi, type DiscoveredService } from '../lib/api';
+import { ArrowLeft, Loader2, AlertCircle, CheckCircle, Info, Search, ShieldCheck, Key, Zap } from 'lucide-react';
+import { missionsApi, servicesApi, aiApi, type DiscoveredService, type AiProviderStatus } from '../lib/api';
 import { formatUSDC, parseUSDC } from '@orbitguard/shared';
 import { useWalletStore } from '../hooks/useWalletStore';
 
@@ -46,7 +46,7 @@ export function CreateMission() {
 
   const [name, setName] = useState('Lagos City Intelligence Brief');
   const [goal, setGoal] = useState(
-    'Prepare a concise city intelligence brief for Lagos using current weather and any available air-quality information. Purchase the relevant information from approved services, summarize the findings and provide a receipt for every paid resource.'
+    'Prepare a comprehensive city intelligence brief for Lagos using current weather and any available air-quality information. Purchase the relevant information from approved services, summarize the findings and provide a receipt for every paid resource. Explain what you could not obtain and why.'
   );
   // Defaults sized to the live Rail402 demo catalog (weather/air_quality ~0.001 USDC each).
   const [totalBudgetUsdc, setTotalBudgetUsdc] = useState('0.01');
@@ -63,11 +63,24 @@ export function CreateMission() {
   const [selected, setSelected] = useState<Selection[]>([]);
   const [searching, setSearching] = useState(false);
 
+  // AI Agent mode
+  const [agentMode, setAgentMode] = useState<'extractive' | 'ai_assisted'>('extractive');
+  const [providerStatus, setProviderStatus] = useState<AiProviderStatus | null>(null);
+  const [userApiKey, setUserApiKey] = useState('');
+  const [userApiKeyValidating, setUserApiKeyValidating] = useState(false);
+  const [userApiKeyValid, setUserApiKeyValid] = useState<boolean | null>(null);
+  const [showUserKeyInput, setShowUserKeyInput] = useState(false);
+
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
 
   const maxBudgetUsdc = formatUSDC(usdcBalanceUnits);
+
+  // Fetch provider status on mount
+  useEffect(() => {
+    aiApi.getProviderStatus().then(setProviderStatus).catch(() => {});
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -323,6 +336,185 @@ export function CreateMission() {
               {errors.expiryMinutes && <p className="text-xs text-danger mt-1">{errors.expiryMinutes}</p>}
             </div>
           </div>
+        </fieldset>
+
+        {/* AI Agent Mode */}
+        <fieldset className="panel p-5 space-y-4">
+          <legend className="text-sm font-medium text-text-secondary mb-2 flex items-center gap-2">
+            <Zap className="w-4 h-4 text-accent" />
+            AI Agent Mode
+          </legend>
+          <p className="text-sm text-text-secondary">
+            Choose how the mission executes. The AI agent (Nemotron 3 Ultra) discovers services and decides which to purchase.
+            All payments go through OrbitGuard's guarded payment system — the model proposes, OrbitGuard disposes.
+          </p>
+          
+          <div className="space-y-3">
+            <label className="flex items-start gap-3 cursor-pointer p-4 rounded-control border border-border hover:border-accent/40 transition-colors">
+              <input
+                type="radio"
+                name="agentMode"
+                className="w-4 h-4 mt-0.5 accent-accent border-border bg-surface-raised rounded-control"
+                checked={agentMode === 'extractive'}
+                onChange={() => setAgentMode('extractive')}
+              />
+              <div>
+                <p className="font-medium text-text">Deterministic (extractive)</p>
+                <p className="text-sm text-text-secondary mt-0.5">
+                  Execute owner-approved services in order. No LLM involvement. Faster, predictable.
+                </p>
+              </div>
+            </label>
+
+            <label className="flex items-start gap-3 cursor-pointer p-4 rounded-control border border-border hover:border-accent/40 transition-colors">
+              <input
+                type="radio"
+                name="agentMode"
+                className="w-4 h-4 mt-0.5 accent-accent border-border bg-surface-raised rounded-control"
+                checked={agentMode === 'ai_assisted'}
+                onChange={() => setAgentMode('ai_assisted')}
+              />
+              <div>
+                <div className="flex items-center gap-2">
+                  <p className="font-medium text-text">AI-assisted (Nemotron 3 Ultra)</p>
+                  <span className="badge badge-accent text-xs">NVIDIA API — not OpenAI</span>
+                </div>
+                <p className="text-sm text-text-secondary mt-0.5">
+                  Nemotron discovers services, selects relevant resources, and generates tool calls. 
+                  OrbitGuard policy enforces budget, caps, and recipient approval before any payment is signed.
+                </p>
+              </div>
+            </label>
+          </div>
+
+          {agentMode === 'ai_assisted' && (
+            <div className="space-y-4 pt-2 border-t border-border">
+              <p className="text-sm text-text-secondary flex items-center gap-1">
+                <Info className="w-3 h-3" />
+                {providerStatus?.notice}
+              </p>
+              <p className="text-xs text-text-muted flex items-center gap-1">
+                <Info className="w-3 h-3" />
+                {providerStatus?.budgetNotice}
+              </p>
+
+              <div className="space-y-3">
+                <p className="font-medium text-text">Authentication</p>
+                
+                {/* OrbitGuard default key option */}
+                {providerStatus?.defaultProviderAvailable ? (
+                  <label className="flex items-start gap-3 cursor-pointer p-4 rounded-control border border-border hover:border-accent/40 transition-colors">
+                    <input
+                      type="radio"
+                      name="authMode"
+                      className="w-4 h-4 mt-0.5 accent-accent border-border bg-surface-raised rounded-control"
+                      checked={!showUserKeyInput}
+                      onChange={() => { setShowUserKeyInput(false); setUserApiKey(''); setUserApiKeyValid(null); }}
+                    />
+                    <div>
+                      <p className="font-medium text-text">Use OrbitGuard demo key (NVIDIA — not OpenAI)</p>
+                      <p className="text-sm text-text-secondary mt-0.5">
+                        Uses the server-configured NVIDIA API key. No key entry required.
+                      </p>
+                      <p className="text-xs text-text-muted mt-1">
+                        Model: {providerStatus?.model} · Provider: {providerStatus?.provider}
+                      </p>
+                    </div>
+                  </label>
+                ) : (
+                  <div className="p-4 rounded-control border border-warning/30 bg-warning/5">
+                    <p className="font-medium text-text">Use OrbitGuard demo key (NVIDIA — not OpenAI)</p>
+                    <p className="text-sm text-text-secondary mt-0.5">
+                      Not available — no default NVIDIA API key configured on the server.
+                    </p>
+                  </div>
+                )}
+
+                {/* User's own key option */}
+                <label className="flex items-start gap-3 cursor-pointer p-4 rounded-control border border-border hover:border-accent/40 transition-colors">
+                  <input
+                    type="radio"
+                    name="authMode"
+                    className="w-4 h-4 mt-0.5 accent-accent border-border bg-surface-raised rounded-control"
+                    checked={showUserKeyInput}
+                    onChange={() => setShowUserKeyInput(true)}
+                  />
+                  <div className="flex-1">
+                    <p className="font-medium text-text">Use my own NVIDIA API key</p>
+                    <p className="text-sm text-text-secondary mt-0.5">
+                      Enter your NVIDIA API key below. It is sent only to OrbitGuard's backend over the secure API connection,
+                      never to NVIDIA directly from the browser. Keys are not stored, logged, or persisted.
+                    </p>
+                    
+                    {showUserKeyInput && (
+                      <div className="space-y-3 mt-3">
+                        <div>
+                          <label htmlFor="userApiKey" className="label">NVIDIA API Key</label>
+                          <div className="relative">
+                            <Key className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-text-muted" />
+                            <input
+                              id="userApiKey"
+                              type="password"
+                              className={`input pl-10 ${userApiKeyValid === false ? 'border-danger' : userApiKeyValid === true ? 'border-success' : ''}`}
+                              value={userApiKey}
+                              onChange={(e) => { setUserApiKey(e.target.value); setUserApiKeyValid(null); }}
+                              placeholder="nvapi-..."
+                              autoComplete="off"
+                            />
+                            {userApiKeyValidating && (
+                              <Loader2 className="absolute right-3 top-1/2 -translate-y-1/2 w-4 h-4 animate-spin text-text-muted" />
+                            )}
+                            {userApiKeyValid === true && (
+                              <CheckCircle className="absolute right-3 top-1/2 -translate-y-1/2 w-4 h-4 text-success" />
+                            )}
+                            {userApiKeyValid === false && (
+                              <AlertCircle className="absolute right-3 top-1/2 -translate-y-1/2 w-4 h-4 text-danger" />
+                            )}
+                          </div>
+                          <div className="flex gap-2 mt-2">
+                            <button
+                              type="button"
+                              className="btn-secondary text-sm"
+                              onClick={async () => {
+                                if (!userApiKey.trim()) return;
+                                setUserApiKeyValidating(true);
+                                try {
+                                  const result = await aiApi.validateKey(userApiKey);
+                                  setUserApiKeyValid(result.valid);
+                                } catch {
+                                  setUserApiKeyValid(false);
+                                } finally {
+                                  setUserApiKeyValidating(false);
+                                }
+                              }}
+                              disabled={userApiKeyValidating || !userApiKey.trim()}
+                            >
+                              Validate connection
+                            </button>
+                            {userApiKey && (
+                              <button
+                                type="button"
+                                className="btn-ghost text-sm text-danger"
+                                onClick={() => { setUserApiKey(''); setUserApiKeyValid(null); }}
+                              >
+                                Clear key
+                              </button>
+                            )}
+                          </div>
+                          {userApiKeyValid === true && (
+                            <p className="text-xs text-success">Connection validated — Nemotron 3 Ultra is reachable</p>
+                          )}
+                          {userApiKeyValid === false && (
+                            <p className="text-xs text-danger">Invalid key or connection failed</p>
+                          )}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                </label>
+              </div>
+            </div>
+          )}
         </fieldset>
 
         {/* Service selection from live Bazaar */}

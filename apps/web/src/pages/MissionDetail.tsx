@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useParams, Link } from 'react-router-dom';
-import { ArrowLeft, Play, Pause, Square, CheckCircle, AlertCircle, Loader2, XCircle, Clock, DollarSign, TrendingUp, FileText, ExternalLink, Download, ChevronDown, ChevronUp } from 'lucide-react';
+import { ArrowLeft, Play, Pause, Square, CheckCircle, AlertCircle, Loader2, XCircle, Clock, DollarSign, TrendingUp, FileText, ExternalLink, Download, ChevronDown, ChevronUp, Zap, Brain, Terminal, Shield } from 'lucide-react';
 import { missionsApi } from '../lib/api';
 import type { MissionStatus, PaymentStatus } from '@orbitguard/shared';
 import { formatUSDC, formatRelativeTime } from '@orbitguard/shared';
@@ -35,6 +35,9 @@ export function MissionDetail() {
   const [executing, setExecuting] = useState(false);
   const [showReport, setShowReport] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [agentMode, setAgentMode] = useState<'extractive' | 'ai_assisted'>('extractive');
+  const [activityTrace, setActivityTrace] = useState<any[]>([]);
+  const [showActivity, setShowActivity] = useState(false);
   
   useEffect(() => {
     if (id) loadMission();
@@ -59,12 +62,21 @@ export function MissionDetail() {
   async function handleRun() {
     setExecuting(true);
     setError(null);
+    setActivityTrace([]);
     try {
-      const result = await missionsApi.run(id!);
+      const result = await missionsApi.run(id!, agentMode);
       if (result.success) {
         await loadMission();
+        if (result.activityTrace) {
+          setActivityTrace(result.activityTrace);
+          setShowActivity(true);
+        }
       } else {
         setError(result.error || 'Mission execution failed');
+        if (result.activityTrace) {
+          setActivityTrace(result.activityTrace);
+          setShowActivity(true);
+        }
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to run mission');
@@ -170,12 +182,29 @@ export function MissionDetail() {
           <p className="page-subtitle">{mission.goal}</p>
         </div>
         
-        <div className="flex flex-wrap gap-2 ml-auto">
+        <div className="flex flex-wrap gap-2 ml-auto items-center">
           {mission.status === 'APPROVED' && (
-            <button onClick={handleRun} disabled={executing} className="btn-primary">
-              {executing ? <Loader2 className="w-4 h-4 animate-spin" /> : <Play className="w-4 h-4" />}
-              {executing ? 'Running...' : 'Run mission'}
-            </button>
+            <>
+              <div className="flex items-center gap-2 p-2 rounded-control bg-surface-raised border border-border">
+                <span className="text-xs text-text-muted">Mode:</span>
+                <select
+                  value={agentMode}
+                  onChange={(e) => setAgentMode(e.target.value as 'extractive' | 'ai_assisted')}
+                  disabled={executing}
+                  className="input text-sm py-1 px-2 bg-transparent border-none focus:ring-0"
+                >
+                  <option value="extractive">Deterministic</option>
+                  <option value="ai_assisted">AI-assisted (Nemotron)</option>
+                </select>
+                {agentMode === 'ai_assisted' && (
+                  <span className="badge badge-accent text-xs">NVIDIA — not OpenAI</span>
+                )}
+              </div>
+              <button onClick={handleRun} disabled={executing} className="btn-primary">
+                {executing ? <Loader2 className="w-4 h-4 animate-spin" /> : <Play className="w-4 h-4" />}
+                {executing ? 'Running...' : 'Run mission'}
+              </button>
+            </>
           )}
           {mission.status === 'RUNNING' && (
             <>
@@ -382,6 +411,140 @@ export function MissionDetail() {
         )}
       </div>
       
+      {/* Agent Activity / Decision Trace */}
+      {showActivity && activityTrace.length > 0 && (
+        <div className="panel p-5 space-y-4">
+          <div className="flex items-center justify-between">
+            <h3 className="font-medium text-text flex items-center gap-2">
+              <Brain className="w-5 h-5 text-accent" />
+              Agent Activity Trace
+            </h3>
+            <span className="badge badge-accent">
+              {activityTrace.filter((e: any) => e.type === 'model_reasoning' || e.type === 'model_start').length} model turns · {activityTrace.filter((e: any) => e.type === 'tool_call').length} tool calls
+            </span>
+          </div>
+          <p className="text-xs text-text-muted">
+            Real-time record of Nemotron 3 Ultra decisions, tool calls, and OrbitGuard policy outcomes.
+            Model-generated events are distinguished from backend policy decisions and actual settlements.
+          </p>
+          <div className="space-y-2 max-h-96 overflow-y-auto">
+            {activityTrace.map((event: any, i: number) => {
+              const time = new Date(event.timestamp).toLocaleTimeString();
+              const isModel = ['model_start', 'model_reasoning', 'model_error', 'report_generation'].includes(event.type);
+              const isPolicy = event.type === 'policy_decision';
+              const isSettlement = event.type === 'settlement';
+              const isTool = ['tool_call', 'tool_result'].includes(event.type);
+              
+              let icon: React.ReactNode = <Terminal className="w-3 h-3" />;
+              let borderColor = 'border-border';
+              let bgColor = 'bg-surface-raised';
+              
+              if (isModel) { icon = <Brain className="w-3 h-3 text-accent" />; borderColor = 'border-accent/30'; bgColor = 'bg-accent/5'; }
+              else if (isPolicy) { icon = <Shield className="w-3 h-3 text-warning" />; borderColor = 'border-warning/30'; bgColor = 'bg-warning/5'; }
+              else if (isSettlement) { icon = <CheckCircle className="w-3 h-3 text-success" />; borderColor = 'border-success/30'; bgColor = 'bg-success/5'; }
+              else if (isTool) { icon = <Zap className="w-3 h-3 text-info" />; borderColor = 'border-info/30'; bgColor = 'bg-info/5'; }
+              
+              let content: React.ReactNode = null;
+              const data = event.data || {};
+              
+              switch (event.type) {
+                case 'model_start':
+                  content = (
+                    <div>
+                      <p className="font-medium text-text">Nemotron 3 Ultra started</p>
+                      <p className="text-xs text-text-secondary">
+                        Model: {data.model} · Provider: {data.provider} · Mission: {data.missionName}
+                      </p>
+                    </div>
+                  );
+                  break;
+                case 'model_reasoning':
+                  content = (
+                    <div>
+                      {data.summary && <p className="text-text-secondary">{data.summary}</p>}
+                      {data.toolCalls && data.toolCalls.length > 0 && (
+                        <div className="mt-1 space-y-1">
+                          {data.toolCalls.map((tc: any, ti: number) => (
+                            <p key={ti} className="text-xs font-mono text-text-muted">
+                              → {tc.name}({JSON.stringify(tc.args).slice(0, 100)})
+                            </p>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  );
+                  break;
+                case 'tool_call':
+                  content = (
+                    <p className="text-text-secondary">Executing <span className="font-mono">{data.name}</span>…</p>
+                  );
+                  break;
+                case 'tool_result':
+                  content = (
+                    <p className="text-text-secondary"><span className="font-mono">{data.name}</span> returned</p>
+                  );
+                  break;
+                case 'policy_decision':
+                  content = (
+                    <div>
+                      <p className={`font-medium ${data.status === 'denied' ? 'text-danger' : data.status === 'settled' ? 'text-success' : 'text-warning'}`}>
+                        Policy: {data.status?.toUpperCase()}{data.denialCode ? ` (${data.denialCode})` : ''}
+                      </p>
+                      {data.amountUnits && (
+                        <p className="text-xs text-text-secondary">Amount: {formatUSDC(data.amountUnits)} USDC</p>
+                      )}
+                      {data.transactionHash && (
+                        <p className="text-xs text-text-secondary">Tx: {data.transactionHash.slice(0, 16)}…</p>
+                      )}
+                    </div>
+                  );
+                  break;
+                case 'settlement':
+                  content = (
+                    <div>
+                      <p className="font-medium text-success">Settled on-chain</p>
+                      <p className="text-xs text-text-secondary">
+                        Tx: <a href={`https://stellar.expert/explorer/testnet/tx/${data.transactionHash}`} target="_blank" rel="noopener noreferrer" className="text-accent hover:underline font-mono">
+                          {data.transactionHash}
+                        </a>
+                      </p>
+                      <p className="text-xs text-text-secondary">Amount: {formatUSDC(data.amountUnits)} USDC</p>
+                    </div>
+                  );
+                  break;
+                case 'report_generation':
+                  content = (
+                    <p className="text-text-secondary">Generating final report…</p>
+                  );
+                  break;
+                case 'model_error':
+                  content = (
+                    <p className="text-danger">Error: {data.error}</p>
+                  );
+                  break;
+                default:
+                  content = <pre className="text-xs text-text-muted">{JSON.stringify(data, null, 2).slice(0, 300)}</pre>;
+              }
+              
+              return (
+                <div key={i} className={`flex gap-3 p-3 rounded-control border ${borderColor} ${bgColor}`}>
+                  <div className="flex-shrink-0 w-8 h-8 rounded-full flex items-center justify-center text-text-muted/50">
+                    {icon}
+                  </div>
+                  <div className="flex-1 min-w-0">
+                    <div className="flex items-center gap-2">
+                      <span className="text-xs font-mono tabular-nums text-text-muted">{time}</span>
+                      <span className="text-xs text-text-muted uppercase tracking-wide">{event.type.replace(/_/g, ' ')}</span>
+                    </div>
+                    <div className="mt-1">{content}</div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
       {/* Report Section */}
       {mission.report && (
         <div className="panel p-5 space-y-4">
