@@ -28,7 +28,6 @@ export function Layout() {
   const menuButtonRef = useRef<HTMLButtonElement>(null);
   const closeButtonRef = useRef<HTMLButtonElement>(null);
   const {
-    connected,
     publicAddress,
     usdcBalance,
     fetchWallet,
@@ -137,17 +136,10 @@ export function Layout() {
 
         {/* Payment wallet */}
         <div className="p-4 border-t border-border space-y-3">
-          <div className="flex items-center justify-between">
+          <div className="flex items-center">
             <span className="text-xs font-medium text-text-muted uppercase tracking-wider flex items-center gap-1.5">
               <Wallet className="w-3.5 h-3.5" aria-hidden="true" />
               Payment wallet
-            </span>
-            <span className={`badge ${payerMode === 'personal' && personal.connected ? 'badge-success' : connected ? 'badge-success' : 'badge-warning'}`}>
-              {payerMode === 'personal' && personal.connected
-                ? 'Your wallet'
-                : connected
-                  ? 'Demo wallet'
-                  : 'Needs Setup'}
             </span>
           </div>
 
