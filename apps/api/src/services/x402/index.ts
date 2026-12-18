@@ -98,6 +98,20 @@ export interface GuardedFetchOptions {
   destinationUrl?: string;
   body?: unknown;
   headers?: Record<string, string>;
+  /**
+   * Optional personal-wallet payer. When present, the x402 authorization entry
+   * is signed by the user's connected browser wallet instead of the backend
+   * demo key. The policy gate still runs and reserves budget BEFORE this
+   * signer is ever constructed or invoked, and the wallet only signs the exact
+   * preimage OrbitGuard built from the approved challenge.
+   */
+  walletPayer?: {
+    address: string;
+    signAuthEntry: (
+      authEntry: string,
+      opts?: { networkPassphrase?: string; address?: string }
+    ) => Promise<{ signedAuthEntry: string; signerAddress?: string }>;
+  };
 }
 
 /**
@@ -836,8 +850,16 @@ export async function executeGuardedPayment(
     message: `Payment attempt created for ${options.serviceKey} ${options.route}`,
   });
 
-  // Build a DEDICATED client for this attempt (Task 8).
-  const signer = createEd25519Signer(config.stellarSecretKey, STELLAR_TESTNET_NETWORK);
+  // Build a DEDICATED client for this attempt (Task 8). Demo mode signs with
+  // the backend key; personal-wallet mode delegates to the user's browser
+  // wallet via the signing bridge. In BOTH cases the policy gate above has
+  // already run and reserved budget before any signer exists in the flow.
+  const signer = options.walletPayer
+    ? {
+        address: options.walletPayer.address,
+        signAuthEntry: options.walletPayer.signAuthEntry,
+      }
+    : createEd25519Signer(config.stellarSecretKey, STELLAR_TESTNET_NETWORK);
   const scheme = new ExactStellarScheme(signer, {
     url: config.stellarRpcUrl,
     horizonUrl: config.stellarHorizonUrl,
@@ -1151,13 +1173,37 @@ export async function executeGuardedPayment(
       eventType: 'PAYMENT_SETTLED',
       status: 'SETTLED',
       message: `Payment settled: ${formatAtomicUSDC(reservedAmount ?? 0n)} USDC`,
-      metadata: { transactionHash: settle!.transaction },
+      metadata: {
+        transactionHash: settle!.transaction,
+        payer: options.walletPayer ? 'personal' : 'demo',
+        ...(options.walletPayer ? { payerAddress: options.walletPayer.address } : {}),
+      },
     });
 
     const responseData = extractResultData(
       responseText,
       response.headers.get('content-type') ?? ''
     );
+
+    // Persist the actual purchased data for SETTLED attempts only, so the user
+    // can inspect exactly what they paid for. Size-capped; oversized payloads
+    // are stored as an explicit truncation envelope, never silently dropped.
+    if (responseData !== null && responseData !== undefined) {
+      const payloadText = JSON.stringify(responseData);
+      const MAX_PAYLOAD_CHARS = 120_000;
+      const stored =
+        payloadText.length > MAX_PAYLOAD_CHARS
+          ? JSON.stringify({
+              __truncated: true,
+              __sizeBytes: payloadText.length,
+              content: payloadText.slice(0, MAX_PAYLOAD_CHARS),
+            })
+          : payloadText;
+      await db
+        .update(schema.paymentAttempts)
+        .set({ responsePayload: stored, updatedAt: nowISO() })
+        .where(eq(schema.paymentAttempts.id, paymentAttemptId));
+    }
 
     return {
       success: true,

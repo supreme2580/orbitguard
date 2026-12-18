@@ -1,34 +1,59 @@
 import { useEffect, useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
-import { ArrowLeft, Loader2, AlertCircle, CheckCircle, Info, Key, Zap, ChevronDown, ChevronUp, ExternalLink } from 'lucide-react';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
+import {
+  ArrowLeft,
+  Loader2,
+  AlertCircle,
+  CheckCircle,
+  Info,
+  Key,
+  Zap,
+  ChevronDown,
+  ChevronUp,
+  ExternalLink,
+} from 'lucide-react';
 import { missionsApi, servicesApi, aiApi, type DiscoveredService, type AiProviderStatus } from '../lib/api';
 import { formatUSDC, parseUSDC } from '@orbitguard/shared';
 import { useWalletStore } from '../hooks/useWalletStore';
 import { setSessionLlmKey } from '../lib/sessionKey';
 
+/**
+ * Default mission prompt. IMPORTANT: this is purely a starting suggestion for
+ * the user. Internal agent instructions (gap explanations, receipt handling,
+ * provenance rules) live in the backend system prompt only — they must never
+ * appear here or anywhere in the user-visible mission text.
+ */
+const DEFAULT_PROMPT =
+  'Prepare a comprehensive city intelligence brief for Lagos using current weather and any available air-quality information.';
+
 export function CreateMission() {
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
+  const draftId = searchParams.get('draft');
+  const isDraftMode = Boolean(draftId);
   const { usdcBalanceUnits, balancesAvailable } = useWalletStore();
 
-  const [goal, setGoal] = useState(
-    'Prepare a comprehensive city intelligence brief for Lagos using current weather and any available air-quality information. Purchase the relevant information from approved services, summarize the findings and provide a receipt for every paid resource. Explain what you could not obtain and why.'
-  );
+  const [goal, setGoal] = useState(DEFAULT_PROMPT);
 
   // Default budget sized to live Rail402 demo catalog (weather/air_quality ~0.001 USDC each)
   const [totalBudgetUsdc, setTotalBudgetUsdc] = useState('0.01');
   const [expiryMinutes, setExpiryMinutes] = useState(30);
 
+  const [draftLoading, setDraftLoading] = useState(isDraftMode);
+  const [draftError, setDraftError] = useState<string | null>(null);
+
   const [catalog, setCatalog] = useState<DiscoveredService[]>([]);
   const [catalogLoading, setCatalogLoading] = useState(true);
   const [catalogError, setCatalogError] = useState<string | null>(null);
 
-  // AI Agent mode - always AI-assisted now
+  // NVIDIA auth: the OrbitGuard server key is the default; a personal key is
+  // an opt-in expandable section. The key itself is never part of the mission.
   const [providerStatus, setProviderStatus] = useState<AiProviderStatus | null>(null);
   const [userApiKey, setUserApiKey] = useState('');
   const [userApiKeyValidating, setUserApiKeyValidating] = useState(false);
   const [userApiKeyValid, setUserApiKeyValid] = useState<boolean | null>(null);
   const [showUserKeyInput, setShowUserKeyInput] = useState(false);
-  const [selectedAuthMode, setSelectedAuthMode] = useState<'default' | 'user'>('default');
+  const [useOwnKey, setUseOwnKey] = useState(false);
 
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [submitting, setSubmitting] = useState(false);
@@ -40,6 +65,41 @@ export function CreateMission() {
   useEffect(() => {
     aiApi.getProviderStatus().then(setProviderStatus).catch(() => {});
   }, []);
+
+  // Draft mode: restore the existing draft's prompt/budget/expiry. The mission
+  // ID is preserved — saving updates the same draft, never a duplicate.
+  useEffect(() => {
+    if (!draftId) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        setDraftLoading(true);
+        setDraftError(null);
+        const mission = await missionsApi.get(draftId);
+        if (cancelled) return;
+        if (mission.status !== 'DRAFT') {
+          setDraftError('This mission is no longer a draft and cannot be edited.');
+          return;
+        }
+        setGoal(mission.goal);
+        setTotalBudgetUsdc(formatUSDC(Number(mission.totalBudgetUnits || 0)));
+        // Restore the draft's remaining validity window (clamped to the API range).
+        const remainingMinutes = Math.round(
+          (new Date(mission.expiresAt).getTime() - Date.now()) / 60000
+        );
+        setExpiryMinutes(Math.min(120, Math.max(5, Number.isFinite(remainingMinutes) ? remainingMinutes : 30)));
+      } catch (err) {
+        if (!cancelled) {
+          setDraftError(err instanceof Error ? err.message : 'Failed to load draft');
+        }
+      } finally {
+        if (!cancelled) setDraftLoading(false);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [draftId]);
 
   useEffect(() => {
     let cancelled = false;
@@ -63,16 +123,7 @@ export function CreateMission() {
     };
   }, []);
 
-  // Auto-select auth mode based on provider availability
-  useEffect(() => {
-    if (providerStatus?.defaultProviderAvailable) {
-      setSelectedAuthMode('default');
-      setShowUserKeyInput(false);
-    } else {
-      setSelectedAuthMode('user');
-      setShowUserKeyInput(true);
-    }
-  }, [providerStatus?.defaultProviderAvailable]);
+  const defaultKeyAvailable = Boolean(providerStatus?.defaultProviderAvailable);
 
   function validate(): boolean {
     const newErrors: Record<string, string> = {};
@@ -109,13 +160,19 @@ export function CreateMission() {
       valid = false;
     }
 
-    // AI authentication validation
-    if (selectedAuthMode === 'user' && !userApiKey.trim()) {
+    // NVIDIA auth: a personal key must be entered AND validated before use;
+    // when no server default exists, a valid personal key is required.
+    if (useOwnKey && !userApiKey.trim()) {
       newErrors.userApiKey = 'Please enter your NVIDIA API key';
       valid = false;
     }
-    if (selectedAuthMode === 'default' && !providerStatus?.defaultProviderAvailable) {
-      newErrors.auth = 'No default NVIDIA API key configured on server';
+    if (useOwnKey && userApiKey.trim() && userApiKeyValid !== true) {
+      newErrors.userApiKey = 'Validate your NVIDIA key before using it for this mission';
+      valid = false;
+    }
+    if (!defaultKeyAvailable && !useOwnKey) {
+      newErrors.auth =
+        'No OrbitGuard NVIDIA key is configured on the server. Expand "Have your own NVIDIA API key?" and provide a valid key.';
       valid = false;
     }
 
@@ -130,20 +187,32 @@ export function CreateMission() {
 
     setSubmitting(true);
     try {
-      const userLlmApiKey = selectedAuthMode === 'user' ? userApiKey.trim() : undefined;
+      // The user's key is NEVER part of the mission creation payload. It is
+      // stored in this tab's session storage and sent only on validate/run.
+      const ownKey = useOwnKey ? userApiKey.trim() : undefined;
+
+      if (isDraftMode && draftId) {
+        await missionsApi.update(draftId, {
+          goal,
+          totalBudgetUsdc,
+          expiryMinutes,
+        });
+        if (ownKey) setSessionLlmKey(draftId, ownKey);
+        setUserApiKey('');
+        navigate(`/missions/${draftId}/approval`);
+        return;
+      }
+
       const result = await missionsApi.create({
         goal,
         totalBudgetUsdc,
         expiryMinutes,
       });
-      // The key belongs to this browser tab, not the mission or the backend.
-      // It is excluded from mission creation and is sent to the API only on the
-      // user's explicit validate/run actions.
-      if (userLlmApiKey) setSessionLlmKey(result.missionId, userLlmApiKey);
+      if (ownKey) setSessionLlmKey(result.missionId, ownKey);
       setUserApiKey('');
       navigate(`/missions/${result.missionId}/approval`);
     } catch (error) {
-      setSubmitError(error instanceof Error ? error.message : 'Failed to create mission');
+      setSubmitError(error instanceof Error ? error.message : 'Failed to save mission');
     } finally {
       setSubmitting(false);
     }
@@ -151,6 +220,26 @@ export function CreateMission() {
 
   // Collapsed marketplace reference panel
   const [showMarketplace, setShowMarketplace] = useState(false);
+
+  if (draftLoading) {
+    return (
+      <div className="max-w-2xl mx-auto space-y-6">
+        <div className="skeleton-title" />
+        <div className="skeleton h-80" />
+      </div>
+    );
+  }
+
+  if (draftError) {
+    return (
+      <div className="max-w-2xl mx-auto panel p-8 text-center space-y-4">
+        <AlertCircle className="w-12 h-12 text-warning mx-auto" />
+        <h2 className="text-lg font-medium text-text">Draft unavailable</h2>
+        <p className="text-text-secondary">{draftError}</p>
+        <Link to="/missions" className="btn-primary">Back to missions</Link>
+      </div>
+    );
+  }
 
   return (
     <div className="max-w-2xl mx-auto space-y-6">
@@ -161,7 +250,7 @@ export function CreateMission() {
             Back
           </Link>
           <span className="page-eyebrow">WORKSPACE / MISSIONS</span>
-          <h1 className="page-title">Create mission</h1>
+          <h1 className="page-title">{isDraftMode ? 'Edit draft mission' : 'Create mission'}</h1>
           <p className="page-subtitle">
             Describe what you want accomplished and set a spending budget. Nemotron will discover services and execute autonomously.
           </p>
@@ -180,12 +269,12 @@ export function CreateMission() {
               value={goal}
               onChange={(e) => setGoal(e.target.value)}
               rows={5}
-              placeholder="e.g., Prepare a comprehensive Lagos intelligence report. Find current weather, air quality, and other useful information available through the marketplace. Explain findings, identify limitations, and provide sources and payment receipts."
+              placeholder="e.g., Prepare a comprehensive Lagos intelligence report using current weather and air-quality information."
             />
             {errors.goal && <p className="text-xs text-danger mt-1">{errors.goal}</p>}
           </div>
           <p className="text-xs text-text-muted">
-            This prompt is sent directly to Nemotron 3 Ultra. Be specific about the outcome you want.
+            Only this text is your mission. It is shown unchanged on the approval page and sent to Nemotron 3 Ultra as your instruction.
           </p>
         </fieldset>
 
@@ -209,8 +298,8 @@ export function CreateMission() {
               Max: {maxBudgetUsdc} USDC ({balancesAvailable ? 'wallet balance' : 'wallet balance unavailable'})
             </p>
             <p className="text-xs text-text-muted mt-2">
-              OrbitGuard will authorize purchases individually against their actual payment requirements.
-              Any purchase that exceeds the remaining budget will be rejected before signing.
+              This total budget is your spending control. Before each purchase, OrbitGuard checks the
+              seller&apos;s actual charge against what remains; anything that exceeds it is blocked before payment.
             </p>
           </div>
           <div>
@@ -232,131 +321,171 @@ export function CreateMission() {
         <fieldset className="panel p-5 space-y-4">
           <legend className="text-sm font-medium text-text-secondary mb-2 flex items-center gap-2">
             <Zap className="w-4 h-4 text-accent" />
-            AI Provider (Nemotron 3 Ultra 550B A55B)
+            AI Provider — Nemotron 3 Ultra 550B A55B
           </legend>
 
-          <p className="text-sm text-text-secondary flex items-center gap-1">
-            <Info className="w-3 h-3" />
-            {providerStatus?.notice}
+          <p className="text-sm text-text-secondary flex items-start gap-2">
+            <Info className="w-4 h-4 mt-0.5 shrink-0" aria-hidden="true" />
+            <span>
+              Nemotron runs on NVIDIA&apos;s separate hosted inference service. Inference usage is not
+              deducted from your mission&apos;s USDC service-purchase budget. Do not submit sensitive information.
+            </span>
           </p>
-          <p className="text-xs text-text-muted flex items-center gap-1">
-            <Info className="w-3 h-3" />
-            {providerStatus?.budgetNotice}
-          </p>
 
-          <div className="space-y-3">
-            {/* OrbitGuard default key option */}
-            {providerStatus?.defaultProviderAvailable ? (
-              <label className="flex items-start gap-3 cursor-pointer p-4 rounded-control border border-border hover:border-accent/40 transition-colors">
-                <input
-                  type="radio"
-                  name="authMode"
-                  className="w-4 h-4 mt-0.5 accent-accent border-border bg-surface-raised rounded-control"
-                  checked={selectedAuthMode === 'default'}
-                  onChange={() => { setSelectedAuthMode('default'); setShowUserKeyInput(false); }}
-                />
-                <div>
-                  <p className="font-medium text-text">Use OrbitGuard demo key</p>
-                  <p className="text-sm text-text-secondary mt-0.5">
-                    Uses the server-configured NVIDIA API key. No key entry required.
-                  </p>
-                  <p className="text-xs text-text-muted mt-1">
-                    Model: {providerStatus?.model} · Provider: {providerStatus?.provider}
-                  </p>
-                </div>
-              </label>
-            ) : (
-              <div className="p-4 rounded-control border border-warning/30 bg-warning/5">
-                <p className="font-medium text-text">Use OrbitGuard demo key</p>
-                <p className="text-sm text-text-secondary mt-0.5">
-                  Not available — no default NVIDIA API key configured on the server.
+          {/* Default: OrbitGuard's configured key, selected without interaction */}
+          <div
+            className={`p-4 rounded-control border ${
+              !useOwnKey && defaultKeyAvailable
+                ? 'border-accent/40 bg-accent/5'
+                : 'border-border'
+            }`}
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div className="min-w-0">
+                <p className="font-medium text-text flex items-center gap-2">
+                  Use OrbitGuard&apos;s NVIDIA API key
+                  {!useOwnKey && defaultKeyAvailable && (
+                    <span className="badge badge-success">Selected</span>
+                  )}
                 </p>
-              </div>
-            )}
-
-            {/* User's own key option */}
-            <label className="flex items-start gap-3 cursor-pointer p-4 rounded-control border border-border hover:border-accent/40 transition-colors">
-              <input
-                type="radio"
-                name="authMode"
-                className="w-4 h-4 mt-0.5 accent-accent border-border bg-surface-raised rounded-control"
-                checked={selectedAuthMode === 'user'}
-                onChange={() => { setSelectedAuthMode('user'); setShowUserKeyInput(true); }}
-              />
-              <div className="flex-1">
-                <p className="font-medium text-text">Use my own NVIDIA API key</p>
-                <p className="text-sm text-text-secondary mt-0.5">
-                  Enter your NVIDIA API key below. It is sent only to OrbitGuard's backend over the secure API connection,
-                  never to NVIDIA directly from the browser. Keys are not stored, logged, or persisted.
-                </p>
-
-                {showUserKeyInput && (
-                  <div className="space-y-3 mt-3">
-                    <div>
-                      <label htmlFor="userApiKey" className="label">NVIDIA API Key</label>
-                      <div className="relative">
-                        <Key className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-text-muted" />
-                        <input
-                          id="userApiKey"
-                          type="password"
-                          className={`input pl-10 ${userApiKeyValid === false ? 'border-danger' : userApiKeyValid === true ? 'border-success' : ''}`}
-                          value={userApiKey}
-                          onChange={(e) => { setUserApiKey(e.target.value); setUserApiKeyValid(null); }}
-                          placeholder="nvapi-..."
-                          autoComplete="off"
-                        />
-                        {userApiKeyValidating && (
-                          <Loader2 className="absolute right-3 top-1/2 -translate-y-1/2 w-4 h-4 animate-spin text-text-muted" />
-                        )}
-                        {userApiKeyValid === true && (
-                          <CheckCircle className="absolute right-3 top-1/2 -translate-y-1/2 w-4 h-4 text-success" />
-                        )}
-                        {userApiKeyValid === false && (
-                          <AlertCircle className="absolute right-3 top-1/2 -translate-y-1/2 w-4 h-4 text-danger" />
-                        )}
-                      </div>
-                      <div className="flex gap-2 mt-2">
-                        <button
-                          type="button"
-                          className="btn-secondary text-sm"
-                          onClick={async () => {
-                            if (!userApiKey.trim()) return;
-                            setUserApiKeyValidating(true);
-                            try {
-                              const result = await aiApi.validateKey(userApiKey);
-                              setUserApiKeyValid(result.valid);
-                            } catch {
-                              setUserApiKeyValid(false);
-                            } finally {
-                              setUserApiKeyValidating(false);
-                            }
-                          }}
-                          disabled={userApiKeyValidating || !userApiKey.trim()}
-                        >
-                          Validate connection
-                        </button>
-                        {userApiKey && (
-                          <button
-                            type="button"
-                            className="btn-ghost text-sm text-danger"
-                            onClick={() => { setUserApiKey(''); setUserApiKeyValid(null); }}
-                          >
-                            Clear key
-                          </button>
-                        )}
-                      </div>
-                      {userApiKeyValid === true && (
-                        <p className="text-xs text-success">Connection validated — Nemotron 3 Ultra is reachable</p>
-                      )}
-                      {userApiKeyValid === false && (
-                        <p className="text-xs text-danger">Invalid key or connection failed</p>
-                      )}
-                    </div>
-                  </div>
+                {defaultKeyAvailable ? (
+                  <p className="text-sm text-text-secondary mt-1">
+                    The project&apos;s configured key will be used. No key entry required.
+                  </p>
+                ) : (
+                  <p className="text-sm text-warning mt-1">
+                    Not available — no default NVIDIA key is configured on this server. Provide your own key below.
+                  </p>
                 )}
               </div>
-            </label>
+              {!defaultKeyAvailable && (
+                <AlertCircle className="w-5 h-5 text-warning shrink-0" aria-hidden="true" />
+              )}
+            </div>
+
+            {defaultKeyAvailable && !useOwnKey && (
+              <button
+                type="button"
+                className="btn-ghost text-sm mt-2 -ml-2"
+                onClick={() => {
+                  setUseOwnKey(true);
+                  setShowUserKeyInput(true);
+                }}
+              >
+                <Key className="w-4 h-4" />
+                Have your own NVIDIA API key?
+              </button>
+            )}
           </div>
+
+          {/* Secondary, expandable personal-key option */}
+          {showUserKeyInput && (
+            <div className="p-4 rounded-control border border-border space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <p className="font-medium text-text">Your NVIDIA API key</p>
+                {defaultKeyAvailable && (
+                  <button
+                    type="button"
+                    className="btn-ghost text-sm"
+                    onClick={() => {
+                      setUseOwnKey(false);
+                      setUserApiKey('');
+                      setUserApiKeyValid(null);
+                      setShowUserKeyInput(false);
+                    }}
+                  >
+                    Use OrbitGuard default key
+                  </button>
+                )}
+              </div>
+              <p className="text-xs text-text-muted">
+                Your key stays in this browser tab, is sent only to OrbitGuard&apos;s backend for this
+                mission&apos;s validate/run actions, and is never stored in missions, logs, or reports.
+              </p>
+              <div>
+                <label htmlFor="userApiKey" className="label">NVIDIA API Key</label>
+                <div className="relative">
+                  <Key className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-text-muted" aria-hidden="true" />
+                  <input
+                    id="userApiKey"
+                    type="password"
+                    className={`input pl-10 ${userApiKeyValid === false ? 'border-danger' : userApiKeyValid === true ? 'border-success' : ''}`}
+                    value={userApiKey}
+                    onChange={(e) => {
+                      setUserApiKey(e.target.value);
+                      setUserApiKeyValid(null);
+                      setUseOwnKey(true);
+                    }}
+                    placeholder="nvapi-..."
+                    autoComplete="off"
+                  />
+                  {userApiKeyValidating && (
+                    <Loader2 className="absolute right-3 top-1/2 -translate-y-1/2 w-4 h-4 animate-spin text-text-muted" aria-hidden="true" />
+                  )}
+                  {userApiKeyValid === true && (
+                    <CheckCircle className="absolute right-3 top-1/2 -translate-y-1/2 w-4 h-4 text-success" aria-hidden="true" />
+                  )}
+                  {userApiKeyValid === false && (
+                    <AlertCircle className="absolute right-3 top-1/2 -translate-y-1/2 w-4 h-4 text-danger" aria-hidden="true" />
+                  )}
+                </div>
+                <div className="flex flex-wrap gap-2 mt-2">
+                  <button
+                    type="button"
+                    className="btn-secondary text-sm"
+                    onClick={async () => {
+                      if (!userApiKey.trim()) return;
+                      setUserApiKeyValidating(true);
+                      try {
+                        const result = await aiApi.validateKey(userApiKey);
+                        setUserApiKeyValid(result.valid);
+                        setUseOwnKey(true);
+                      } catch {
+                        setUserApiKeyValid(false);
+                      } finally {
+                        setUserApiKeyValidating(false);
+                      }
+                    }}
+                    disabled={userApiKeyValidating || !userApiKey.trim()}
+                  >
+                    Validate connection
+                  </button>
+                  {userApiKey && (
+                    <button
+                      type="button"
+                      className="btn-ghost text-sm text-danger"
+                      onClick={() => {
+                        setUserApiKey('');
+                        setUserApiKeyValid(null);
+                      }}
+                    >
+                      Clear key
+                    </button>
+                  )}
+                </div>
+                {userApiKeyValid === true && (
+                  <p className="text-xs text-success mt-1">
+                    Connection validated — Nemotron 3 Ultra is reachable with your key
+                  </p>
+                )}
+                {userApiKeyValid === false && (
+                  <p className="text-xs text-danger mt-1">Invalid key or connection failed</p>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* Currently selected credential source */}
+          <p className="text-xs text-text-muted">
+            Credential source:{' '}
+            <span className="font-medium text-text-secondary">
+              {useOwnKey
+                ? 'Your NVIDIA API key (this browser tab)'
+                : defaultKeyAvailable
+                  ? "OrbitGuard's configured NVIDIA key"
+                  : 'None — a valid personal key is required'}
+            </span>
+          </p>
 
           {(errors.auth || errors.userApiKey) && (
             <p className="text-xs text-danger">{errors.auth || errors.userApiKey}</p>
@@ -445,12 +574,12 @@ export function CreateMission() {
             {submitting ? (
               <>
                 <Loader2 className="w-4 h-4 animate-spin" />
-                Creating...
+                {isDraftMode ? 'Saving...' : 'Creating...'}
               </>
             ) : (
               <>
                 <CheckCircle className="w-4 h-4" />
-                Create mission
+                {isDraftMode ? 'Save changes' : 'Create mission'}
               </>
             )}
           </button>

@@ -1,291 +1,189 @@
 import { expect, test } from '@playwright/test';
+import {
+  E2E_KEY,
+  MARKDOWN_REPORT,
+  USER_PROMPT,
+  VERIFIED_TX,
+  initialState,
+  mockApi,
+} from './helpers';
+
+const MISSION_ID = 'mission-e2e';
 
 /**
  * Browser-level proof of the simplified agentic flow. The API is fully mocked:
  * no NVIDIA key leaves the browser except on the explicit validate/run actions,
- * no network calls reach Rail402, and no payment is attempted. The transaction
- * hash below is a previously verified Testnet settlement used as a fixture —
- * not a fabricated hash.
+ * no network calls reach Rail402 or NVIDIA, and no payment is attempted. The
+ * transaction hash is a previously verified Testnet settlement used as a
+ * fixture — not a fabricated hash.
  */
-const E2E_KEY = 'nvapi-e2e-placeholder-not-a-real-key';
-const VERIFIED_TX = '46524e876028e362cf000ea546bf45fad3db2395e803da5abe7a0e393a813d4f';
-const MISSION_ID = 'mission-e2e';
-const now = new Date().toISOString();
+test('create → approve → run → readable activity → purchased data → markdown report', async ({
+  page,
+}) => {
+  const state = initialState(MISSION_ID);
+  await mockApi(page, MISSION_ID, state);
 
-test('create → approve → run → live audit and report', async ({ page }) => {
-  let status = 'DRAFT';
-  let reportReady = false;
-  let createBody: Record<string, unknown> | null = null;
-  let runBody: Record<string, unknown> | null = null;
-
-  const mission = {
-    id: MISSION_ID,
-    name: 'Lagos city brief',
-    goal: 'Find current weather for Lagos and explain any gaps.',
-    status,
-    totalBudgetUnits: 10000,
-    spentUnits: 1000,
-    reservedUnits: 0,
-    expiresAt: new Date(Date.now() + 30 * 60 * 1000).toISOString(),
-    createdAt: now,
-    services: [],
-    approvedRecipients: [],
-    paymentAttempts: [],
-    report: null,
-  };
-
-  const settledAttempt = {
-    id: 'attempt-e2e',
-    serviceKey: 'weather',
-    httpMethod: 'GET',
-    route: '/weather?city=Lagos',
-    resourceUrl: `https://demo.rail402.dev/weather?city=Lagos`,
-    amountUnits: 1000,
-    status: 'SETTLED',
-    denialCode: null,
-    transactionHash: VERIFIED_TX,
-    createdAt: now,
-  };
-
-  const activityItems = [
-    {
-      id: 'evt-1',
-      type: 'tool_call',
-      status: 'INFO',
-      timestamp: now,
-      metadata: {
-        name: 'discover_available_services',
-        args: { query: 'weather Lagos' },
-      },
-    },
-    {
-      id: 'evt-2',
-      type: 'policy_decision',
-      status: 'SETTLED',
-      timestamp: now,
-      metadata: {
-        serviceKey: 'weather',
-        status: 'settled',
-        amountUnits: 1000,
-        transactionHash: VERIFIED_TX,
-      },
-    },
-    {
-      id: 'evt-3',
-      type: 'settlement',
-      status: 'SUCCESS',
-      timestamp: now,
-      metadata: {
-        serviceKey: 'weather',
-        transactionHash: VERIFIED_TX,
-        amountUnits: 1000,
-        chainVerified: true,
-      },
-    },
-  ];
-
-  const report = {
-    id: 'report-e2e',
-    summary: 'AI mission completed with 1 settled purchase.',
-    bodyMarkdown: [
-      '## Validated Tool Calls',
-      '',
-      '1. `purchase_service` — args: `{"serviceKey":"weather","parameters":{"city":"Lagos"}}`',
-      '',
-      '## Limitations',
-      '',
-      '- Only the settled weather resource is cited.',
-    ].join('\n'),
-    sources: [
-      {
-        title: 'weather purchased resource',
-        url: 'https://demo.rail402.dev/weather?city=Lagos',
-        sourceDomain: 'demo.rail402.dev',
-        transactionHash: VERIFIED_TX,
-      },
-    ],
-  };
-
-  await page.route('**/api/**', async (route) => {
-    const request = route.request();
-    const path = new URL(request.url()).pathname;
-    const method = request.method();
-
-    if (path === '/api/wallet') {
-      return route.fulfill({
-        status: 200,
-        contentType: 'application/json',
-        body: JSON.stringify({
-          configured: true,
-          publicAddress: 'GCUD33K2KNFI65MUZRE3GBSQ4J6TRTMOXYFAMDXMOZIDL72FM3ZOVMKE',
-          usdcBalance: '230.7548648',
-          usdcBalanceUnits: 230754864800,
-          balancesAvailable: true,
-          hasTrustline: true,
-        }),
-      });
-    }
-
-    if (path === '/api/ai/provider') {
-      return route.fulfill({
-        status: 200,
-        contentType: 'application/json',
-        body: JSON.stringify({
-          provider: 'NVIDIA',
-          model: 'nvidia/nemotron-3-ultra-550b-a55b',
-          baseUrl: 'https://integrate.api.nvidia.com/v1',
-          defaultProviderAvailable: false,
-          defaultProviderConfigured: false,
-          notice: 'Bring your own NVIDIA key for this test.',
-          budgetNotice: 'Inference usage is separate from USDC purchases.',
-        }),
-      });
-    }
-
-    if (path === '/api/ai/validate-key' && method === 'POST') {
-      expect(request.postDataJSON()).toMatchObject({ apiKey: E2E_KEY });
-      return route.fulfill({
-        status: 200,
-        contentType: 'application/json',
-        body: JSON.stringify({ valid: true, model: 'nvidia/nemotron-3-ultra-550b-a55b' }),
-      });
-    }
-
-    if (path === '/api/services' || path.startsWith('/api/services/search')) {
-      return route.fulfill({
-        status: 200,
-        contentType: 'application/json',
-        body: JSON.stringify({ services: [], count: 0, network: 'stellar:testnet' }),
-      });
-    }
-
-    if (path === '/api/missions/summary') {
-      return route.fulfill({
-        status: 200,
-        contentType: 'application/json',
-        body: JSON.stringify({ testnetUsdcBalance: '230.7548648', activeMissions: 0, totalMissions: 1 }),
-      });
-    }
-
-    if (path === '/api/missions' && method === 'POST') {
-      createBody = request.postDataJSON() as Record<string, unknown>;
-      return route.fulfill({
-        status: 201,
-        contentType: 'application/json',
-        body: JSON.stringify({ missionId: MISSION_ID, status: 'DRAFT' }),
-      });
-    }
-
-    if (path === `/api/missions/${MISSION_ID}/approve` && method === 'POST') {
-      status = 'APPROVED';
-      return route.fulfill({
-        status: 200,
-        contentType: 'application/json',
-        body: JSON.stringify({ success: true, status }),
-      });
-    }
-
-    if (path === `/api/missions/${MISSION_ID}/run` && method === 'POST') {
-      runBody = request.postDataJSON() as Record<string, unknown>;
-      status = 'COMPLETED';
-      reportReady = true;
-      return route.fulfill({
-        status: 200,
-        contentType: 'application/json',
-        body: JSON.stringify({
-          success: true,
-          status,
-          reportId: 'report-e2e',
-          paymentAttemptIds: ['attempt-e2e'],
-          error: null,
-          activityTrace: activityItems,
-          runId: 'run-e2e',
-        }),
-      });
-    }
-
-    if (path === `/api/missions/${MISSION_ID}/activity`) {
-      return route.fulfill({
-        status: 200,
-        contentType: 'application/json',
-        body: JSON.stringify({ items: reportReady ? activityItems : [] }),
-      });
-    }
-
-    if (path === `/api/missions/${MISSION_ID}/report`) {
-      return route.fulfill({
-        status: 200,
-        contentType: 'application/json',
-        body: JSON.stringify(report),
-      });
-    }
-
-    if (path === `/api/missions/${MISSION_ID}` && method === 'GET') {
-      return route.fulfill({
-        status: 200,
-        contentType: 'application/json',
-        body: JSON.stringify({
-          ...mission,
-          status,
-          paymentAttempts: reportReady ? [settledAttempt] : [],
-          report: reportReady ? { id: 'report-e2e' } : null,
-        }),
-      });
-    }
-
-    return route.fulfill({
-      status: 404,
-      contentType: 'application/json',
-      body: JSON.stringify({ error: { code: 'E2E_UNMOCKED', message: `Unmocked ${method} ${path}` } }),
-    });
-  });
-
+  // ---- 1. Create mission: default NVIDIA key UX ----
   await page.goto('/missions/new');
   await expect(page.getByRole('heading', { name: 'Create mission' })).toBeVisible();
+
+  // The OrbitGuard key is selected by default with no interaction required.
+  await expect(
+    page.getByText("Use OrbitGuard's NVIDIA API key").first()
+  ).toBeVisible();
+  await expect(page.getByText('Selected', { exact: true }).first()).toBeVisible();
+  // The personal key input is NOT exposed by default.
+  await expect(page.locator('#userApiKey')).toHaveCount(0);
+
+  // Prompt isolation: the default prompt must not contain internal agent
+  // instructions (the old bug appended "Explain what you could not obtain…").
+  const promptValue = await page.locator('#goal').inputValue();
+  expect(promptValue).not.toContain('Explain what you could not obtain');
+  expect(promptValue.trim().length).toBeGreaterThan(10);
+
+  // Secondary expandable option reveals the masked input.
+  await page.getByRole('button', { name: 'Have your own NVIDIA API key?' }).click();
+  await expect(page.locator('#userApiKey')).toBeVisible();
+  await expect(page.locator('#userApiKey')).toHaveAttribute('type', 'password');
 
   await page.locator('#userApiKey').fill(E2E_KEY);
   await page.getByRole('button', { name: 'Validate connection' }).click();
   await expect(page.getByText('Connection validated')).toBeVisible();
+  await expect(page.getByText('Your NVIDIA API key (this browser tab)')).toBeVisible();
 
+  // Clear way back to the default key.
+  await page.getByRole('button', { name: 'Use OrbitGuard default key' }).click();
+  await expect(page.locator('#userApiKey')).toHaveCount(0);
+  await expect(page.getByText("OrbitGuard's configured NVIDIA key")).toBeVisible();
+
+  // Re-select the personal key so the session-key path is exercised.
+  await page.getByRole('button', { name: 'Have your own NVIDIA API key?' }).click();
+  await page.locator('#userApiKey').fill(E2E_KEY);
+  await page.getByRole('button', { name: 'Validate connection' }).click();
+  await expect(page.getByText('Connection validated')).toBeVisible();
+
+  // Enter the exact user prompt and create.
+  await page.locator('#goal').fill(USER_PROMPT);
   await page.getByRole('button', { name: 'Create mission' }).click();
-  await expect(page).toHaveURL(/\/missions\/mission-e2e\/approval$/);
-  expect(Object.keys(createBody ?? {}).sort()).toEqual(['expiryMinutes', 'goal', 'totalBudgetUsdc']);
-  expect(createBody).not.toHaveProperty('userLlmApiKey');
+
+  await expect(page).toHaveURL(new RegExp(`/missions/${MISSION_ID}/approval$`));
+  // The create payload contains ONLY the user's mission fields — never a key.
+  expect(Object.keys(state.createBody ?? {}).sort()).toEqual([
+    'expiryMinutes',
+    'goal',
+    'totalBudgetUsdc',
+  ]);
+  expect(state.createBody).not.toHaveProperty('userLlmApiKey');
+  expect(JSON.stringify(state.createBody)).not.toContain(E2E_KEY);
   expect(
-    await page.evaluate(() => sessionStorage.getItem('orbitguard:nvidia-key:mission-e2e'))
+    await page.evaluate((id) => sessionStorage.getItem(`orbitguard:nvidia-key:${id}`), MISSION_ID)
   ).toBe(E2E_KEY);
 
+  // ---- 2. Approval: exact user prompt + plain-language protection copy ----
   await expect(page.getByRole('heading', { name: /Lagos city brief/ })).toBeVisible();
-  await expect(page.getByText('The AI agent will discover and choose')).toBeVisible();
+  await expect(page.getByText('Your mission (as you wrote it)')).toBeVisible();
+  await expect(page.getByText(USER_PROMPT, { exact: true })).toBeVisible();
+  // Internal instructions must never leak into the approval view.
+  await expect(page.getByText('Explain what you could not obtain')).toHaveCount(0);
+  await expect(page.getByText('Your spending protection')).toBeVisible();
+  await expect(
+    page.getByText(/blocked before payment signing/i).first()
+  ).toBeVisible();
+  await expect(
+    page.getByText(/never sends payments on\s*Mainnet/i).first()
+  ).toBeVisible();
+  // Old technical jargon is gone.
+  await expect(page.getByText('Pre-signing policy enforcement')).toHaveCount(0);
+
   await page.getByRole('button', { name: 'Approve mission' }).click();
-  await expect(page).toHaveURL(/\/missions\/mission-e2e$/);
+  await expect(page).toHaveURL(new RegExp(`/missions/${MISSION_ID}$`));
 
-  await expect(page.getByText('Approved', { exact: true }).first()).toBeVisible();
+  // ---- 3. Run: session key + demo wallet payer ----
+  await expect(page.getByText('Approved', { exact: false }).first()).toBeVisible();
   await page.getByRole('button', { name: 'Run mission' }).click();
-  await expect.poll(() => runBody?.userLlmApiKey).toBe(E2E_KEY);
+  await expect.poll(() => state.runBody?.userLlmApiKey).toBe(E2E_KEY);
+  expect(state.runBody?.paymentWallet).toBe('demo');
 
+  // ---- 4. Live activity: readable tool cards, no blank reasoning ----
   await expect(page.getByText('Live Agent Activity')).toBeVisible();
   for (const text of [
-    'Nemotron called',
-    'OrbitGuard policy: SETTLED',
+    'Purchase requested',
+    'Retrieve current weather conditions for the requested city.',
+    'OrbitGuard approved this purchase',
+    'OrbitGuard blocked this purchase',
     'Payment settled on-chain',
-    'Research report available',
   ]) {
-    const event = page.getByText(text);
+    const event = page.getByText(text).first();
     await event.scrollIntoViewIfNeeded();
     await expect(event).toBeVisible();
   }
-  await expect(page.getByText('weather', { exact: true }).first()).toBeVisible();
+  // Parameters are rendered as readable rows, not JSON-escaped strings.
+  await expect(page.getByText('City', { exact: true }).first()).toBeVisible();
+  await expect(page.getByText('Lagos', { exact: true }).first()).toBeVisible();
+  // The raw escaped-argument presentation is gone from the primary view.
+  await expect(page.getByText('purchase_service(')).toHaveCount(0);
+  // Plain-language denial, with the code only inside technical details.
+  await expect(
+    page.getByText(/remaining mission budget was insufficient/i).first()
+  ).toBeVisible();
 
+  // ---- 5. Purchased Information: the actual paid data ----
+  await expect(page.getByRole('heading', { name: 'Purchased Information' })).toBeVisible();
+  await expect(page.getByText('Temperature', { exact: true }).first()).toBeVisible();
+  await expect(page.getByText('21', { exact: true }).first()).toBeVisible();
+  await expect(page.getByText('Sunny', { exact: true }).first()).toBeVisible();
+  await expect(page.getByText('Lagos', { exact: true }).first()).toBeVisible();
+  // Only the settled purchase shows a payload; the denied one shows none.
+  await expect(page.getByText('Paid: 0.001 USDC').first()).toBeVisible();
+
+  // ---- 6. Report: rendered Markdown, no JSON parse errors ----
+  await expect(page.getByText('Research report available')).toBeVisible();
   await page.getByRole('button', { name: 'View report' }).click();
-  await page.getByText('Validated Tool Calls').scrollIntoViewIfNeeded();
-  await expect(page.getByText('Validated Tool Calls')).toBeVisible();
-  await expect(page.getByText(/Only the settled weather resource is cited/)).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Lagos City Intelligence Report' })).toBeVisible();
+  await expect(page.getByText(/sunny conditions in Lagos at 21°C/)).toBeVisible();
+  await expect(page.getByText('Unexpected token')).toHaveCount(0);
+  // Raw markdown source is not dumped as a <pre> blob.
+  await expect(page.locator('pre', { hasText: '# Lagos City Intelligence Report' })).toHaveCount(0);
 
-  // 390px mobile projects must not introduce horizontal scrolling.
+  // ---- 7. Markdown download: verify the actual file contents ----
+  const [download] = await Promise.all([
+    page.waitForEvent('download'),
+    page.getByRole('button', { name: 'Markdown' }).click(),
+  ]);
+  expect(download.suggestedFilename()).toBe(`orbitguard-report-${MISSION_ID}.md`);
+  const stream = await download.createReadStream();
+  const chunks: Buffer[] = [];
+  for await (const chunk of stream ?? []) chunks.push(chunk);
+  const content = Buffer.concat(chunks).toString('utf-8');
+  expect(content.startsWith('# Lagos City Intelligence Report')).toBe(true);
+  expect(content).toContain('## Sources & Payment Receipts');
+  expect(content).toContain(VERIFIED_TX);
+  expect(content).toContain('Budget Summary');
+  expect(() => JSON.parse(content)).toThrow(); // it is text, not JSON
+
+  // ---- 8. No horizontal overflow at this viewport ----
   expect(
     await page.evaluate(
       () => document.documentElement.scrollWidth - document.documentElement.clientWidth
     )
   ).toBeLessThanOrEqual(1);
+});
+
+test('report markdown beginning with # is never JSON-parsed anywhere in the flow', async ({
+  page,
+}) => {
+  const state = initialState(MISSION_ID);
+  state.reportReady = true;
+  state.missionStatus = 'COMPLETED';
+  await mockApi(page, MISSION_ID, state);
+
+  await page.goto(`/missions/${MISSION_ID}`);
+  await page.getByRole('button', { name: 'View report' }).click();
+
+  // The heading renders as an element, the raw text never appears in a <pre>,
+  // and no JSON parse error is shown.
+  await expect(page.getByRole('heading', { name: 'Lagos City Intelligence Report' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Current weather' })).toBeVisible();
+  await expect(page.getByText('Unexpected token')).toHaveCount(0);
+  expect(MARKDOWN_REPORT.startsWith('#')).toBe(true);
 });

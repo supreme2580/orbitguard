@@ -195,8 +195,10 @@ describe('AI procurement agent', () => {
     const mission = await db.query.missions.findFirst({ where: eq(schema.missions.id, missionId) });
     expect(mission?.status).toBe('COMPLETED');
     const report = await db.query.reports.findFirst({ where: eq(schema.reports.missionId, missionId) });
-    expect(report?.bodyMarkdown).toContain('Validated Tool Calls');
-    expect(report?.bodyMarkdown).toContain(TX.slice(0, 16));
+    // The model's answer leads; the authoritative receipts section follows.
+    expect(report?.bodyMarkdown).toContain('Final report: weather was purchased for Lagos.');
+    expect(report?.bodyMarkdown).toContain('## Sources & Payment Receipts');
+    expect(report?.bodyMarkdown).toContain(TX);
     expect(report?.bodyMarkdown).toContain('Total authorized budget');
   });
 
@@ -252,8 +254,59 @@ describe('AI procurement agent', () => {
     const mission = await db.query.missions.findFirst({ where: eq(schema.missions.id, missionId) });
     expect(mission?.status).toBe('PARTIALLY_COMPLETED');
     const report = await db.query.reports.findFirst({ where: eq(schema.reports.missionId, missionId) });
+    // The raw code stays in the audit record; the explanation is plain language.
     expect(report?.bodyMarkdown).toContain('MISSION_BUDGET_EXHAUSTED');
-    expect(report?.bodyMarkdown).toContain('Signer invoked:** No');
+    expect(report?.bodyMarkdown).toContain('remaining mission budget was insufficient');
+    expect(report?.bodyMarkdown).toContain('Signer invoked: no');
+    // The denial was returned to the model with a plain-language explanation.
+    expect(deniedResult.explanation).toContain('remaining mission budget was insufficient');
+  });
+
+  it('stores and returns a Markdown report beginning with # without JSON parse errors', async () => {
+    const missionId = await seedMission();
+    await seedAttempt(missionId, 'SETTLED', { transactionHash: TX });
+
+    const markdownAnswer = [
+      '# Lagos City Intelligence Report',
+      '',
+      '## Current weather',
+      '',
+      'Purchased data shows **sunny** conditions in Lagos.',
+      '',
+      '## Gaps',
+      '',
+      '- Air quality was not obtained: the budget was insufficient.',
+    ].join('\n');
+
+    mocks.executeAgentLoop.mockResolvedValue({
+      success: true,
+      report: markdownAnswer,
+      activityTrace: [],
+    });
+
+    const result = await executeAiMission(missionId);
+    expect(result.success).toBe(true);
+
+    const report = await db.query.reports.findFirst({ where: eq(schema.reports.missionId, missionId) });
+    expect(report?.bodyMarkdown.startsWith('# Lagos City Intelligence Report')).toBe(true);
+    // Markdown is text: it must NOT be parseable as the report's JSON envelope,
+    // and the envelope API must return it verbatim as a string.
+    expect(() => JSON.parse(report!.bodyMarkdown)).toThrow();
+
+    const { getReportEnvelopeByMission } = await import('../reports/index.js');
+    const envelope = await getReportEnvelopeByMission(missionId);
+    expect(envelope?.format).toBe('markdown');
+    expect(typeof envelope?.content).toBe('string');
+    expect(envelope?.content.startsWith('# Lagos City Intelligence Report')).toBe(true);
+    expect(envelope?.content).toContain('## Sources & Payment Receipts');
+    expect(envelope?.reportMetadata.paymentReceipts[0]).toEqual(
+      expect.objectContaining({
+        serviceKey: 'weather',
+        status: 'SETTLED',
+        transactionHash: TX,
+        purchased: true,
+      })
+    );
   });
 
   it('fails honestly on provider errors without a deterministic fallback', async () => {

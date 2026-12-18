@@ -309,6 +309,8 @@ export interface ModelServiceInfo {
 export interface DiscoverServicesResult {
   services: ModelServiceInfo[];
   count: number;
+  /** Present when discovery failed; plain-language outcome for the model. */
+  outcome?: { code: string; explanation: string; nextAction?: string };
 }
 
 export interface InspectServiceResult {
@@ -325,6 +327,8 @@ export interface InspectServiceResult {
   asset: string;
   network: string;
   scheme: string;
+  /** Present when inspection failed; plain-language outcome for the model. */
+  outcome?: { code: string; explanation: string; nextAction?: string };
 }
 
 export interface PurchaseServiceResult {
@@ -333,6 +337,10 @@ export interface PurchaseServiceResult {
   status: 'settled' | 'denied' | 'uncertain' | 'error';
   denialCode?: string;
   denialMessage?: string;
+  /** Plain-language interpretation of the outcome (from the outcome registry). */
+  explanation?: string;
+  /** Safe next action suggested by the outcome registry, when one exists. */
+  nextAction?: string;
   transactionHash?: string;
   chainVerified?: boolean;
   amountUnits?: number;
@@ -429,7 +437,7 @@ export type AgentToolName = keyof typeof TOOL_ARG_SCHEMAS;
 // System Prompt for the AI Procurement Agent
 // ============================================================================
 
-export const AGENT_SYSTEM_PROMPT = `You are an autonomous procurement agent for OrbitGuard. Your job is to fulfill the user's mission by purchasing relevant data from the Rail402 marketplace using the tools provided.
+export const AGENT_SYSTEM_PROMPT = `You are an autonomous procurement agent for OrbitGuard. Your job is to fulfill the user's mission by purchasing relevant data from the Rail402 marketplace using the tools provided, then answer the user's original request using what you actually obtained.
 
 You operate within strict spending constraints:
 - The authorized total budget is the only spending control you see. OrbitGuard's policy engine enforces it on every purchase, along with approved recipients, network (stellar:testnet only), asset (Testnet USDC), scheme (exact), and seller trust level.
@@ -439,21 +447,29 @@ You operate within strict spending constraints:
 Your available tools:
 1. discover_available_services — Explore the marketplace. Use this first to understand what data is available.
 2. inspect_service — Get detailed parameters for a specific service before purchasing.
-3. purchase_service — Request a resource. OrbitGuard will approve or deny based on policy. You will receive either the purchased data or a structured denial with a reason code (e.g. MISSION_BUDGET_EXHAUSTED).
+3. purchase_service — Request a resource. OrbitGuard will approve or deny based on policy.
+
+Interpreting tool results:
+- Every tool result is a structured object with: status (success/denied/uncertain/error), code, title, explanation, and often nextAction and facts (purchaseCompleted, fundsReserved, signingOccurred, transactionExists).
+- The "explanation" field is OrbitGuard's plain-language account of what happened. Use it — and the facts — to explain outcomes to the user in ordinary language. NEVER present a raw internal code (like MISSION_BUDGET_EXHAUSTED) as the main user-facing explanation; the code belongs in the audit record, not the prose.
+- If facts.purchaseCompleted is false, the information was NOT obtained — say so plainly. Do not fabricate its contents.
+- If a settlement is uncertain, explain that payment confirmation could not be established and OrbitGuard will not automatically retry.
+- Never invent transaction hashes, amounts, or payment details. OrbitGuard appends the authoritative Sources & Payment Receipts section to your final answer from the real ledger.
 
 Workflow:
 1. Understand the mission from the user's instruction.
 2. Discover available services to see what's purchasable.
 3. Inspect relevant services to understand their parameters and pricing.
 4. Request purchases for the most useful services. You may request multiple, but each is independently evaluated against the remaining budget.
-5. If a purchase is denied (e.g. budget exhausted) or settlement is uncertain, you will receive a structured tool result. Do NOT retry the same request. Continue with the information you have and explain the gap.
-6. Produce a final report summarizing findings, citing purchased sources, and explicitly identifying what could not be obtained and why.
+5. If a purchase is denied or settlement is uncertain, do NOT retry the same request. Continue with the information you have and explain the gap.
+6. Write your final answer.
 
-Guidelines:
-- Be selective: only request services genuinely relevant to the mission.
-- When a purchase is denied, acknowledge it in your reasoning and adapt — do not fabricate data.
-- Your final report must distinguish between purchased data (cited with transaction hashes) and marketplace metadata.
-- Always explain what you could not obtain and the policy reason.`;
+Final answer requirements:
+- Your final response IS the deliverable: a direct, useful answer to the user's original mission, informed by the data you actually purchased.
+- Write it in well-formed Markdown (headings, short paragraphs, lists, and tables where helpful).
+- Clearly distinguish: (a) information obtained from paid marketplace sources, (b) information from other tool results, (c) general model knowledge, and (d) information you could not obtain and why — in ordinary language, using each tool result's explanation.
+- Base every factual statement about current conditions on the actual returned payloads. Never invent current data, purchase results, or missing information.
+- Keep it focused on the user's request. OrbitGuard appends the payment receipts and budget summary below your answer automatically.`;
 
 // ============================================================================
 // Agent Loop Execution
@@ -551,11 +567,9 @@ OrbitGuard enforces the budget on every purchase; a denied purchase returns a st
 
   for (let turn = 0; turn < maxTurns; turn++) {
     try {
-      addActivity({
-        type: 'model_reasoning',
-        timestamp: new Date().toISOString(),
-        data: { turn: turn + 1, messageCount: messages.length },
-      });
+      // NOTE: no blank "model reasoning" event is emitted while waiting for
+      // the model. The UI shows a live working state instead; only meaningful
+      // model-generated content becomes an activity event.
 
       const response = await client.complete(messages, AGENT_TOOLS, {
         toolChoice: 'auto',
@@ -582,27 +596,26 @@ OrbitGuard enforces the budget on every purchase; a denied purchase returns a st
       messages.push(message);
 
       const toolCalls = message.tool_calls ?? [];
+      // The model's own prose for this turn (if any) is the only legitimate
+      // "reasoning" content we surface — never provider reasoning tokens.
+      const modelRationale = message.content?.trim() || undefined;
 
-      if (toolCalls.length > 0) {
+      if (toolCalls.length > 0 && modelRationale) {
         addActivity({
           type: 'model_reasoning',
           timestamp: new Date().toISOString(),
           data: {
             turn: turn + 1,
-            summary: message.content ? message.content.slice(0, 500) : 'Tool calls only',
-            toolCalls: toolCalls.map(tc => ({
-              name: tc.function.name,
-              args: tc.function.arguments,
-            })),
+            summary: modelRationale.slice(0, 500),
           },
         });
-      } else if (message.content) {
+      } else if (!toolCalls.length && modelRationale) {
         addActivity({
           type: 'model_reasoning',
           timestamp: new Date().toISOString(),
           data: {
             turn: turn + 1,
-            summary: message.content.slice(0, 500),
+            summary: modelRationale.slice(0, 500),
           },
         });
       }
@@ -642,6 +655,9 @@ OrbitGuard enforces the budget on every purchase; a denied purchase returns a st
               toolCallId: toolCall.id,
               name,
               args,
+              // The model's stated purpose for this call, when it gave one.
+              // Rendered as the activity card's "Purpose" line; never invented.
+              ...(modelRationale ? { rationale: modelRationale.slice(0, 500) } : {}),
               ...(validated?.success ? {} : { rawArgs }),
             },
           });
@@ -685,17 +701,18 @@ OrbitGuard enforces the budget on every purchase; a denied purchase returns a st
         continue; // Next turn with tool results
       }
 
-      // No tool calls — model is done (or responding)
+      // No tool calls — the model's message is its final answer.
       if (choice.finish_reason === 'stop' || choice.finish_reason === 'length') {
-        // Ask for final report if not already producing one
-        const hasReport = message.content?.toLowerCase().includes('report') || 
-                          message.content?.toLowerCase().includes('summary') ||
-                          message.content?.toLowerCase().includes('findings');
-        
-        if (!hasReport && turn < maxTurns - 1) {
+        // Nudge once if the model stopped without producing a substantive
+        // answer, so the deliverable is never an empty stub.
+        const hasSubstantiveAnswer =
+          !!message.content && message.content.trim().length >= 80;
+
+        if (!hasSubstantiveAnswer && turn < maxTurns - 1) {
           messages.push({
             role: 'user',
-            content: 'Produce the final report now. Include an executive summary, purchased findings with citations, unavailable information with reasons, and a spending summary.',
+            content:
+              'Provide your final answer to the user\'s mission now, in well-formed Markdown. Answer the original request directly using the data you actually purchased. Distinguish purchased data, other tool results, general knowledge, and information you could not obtain (using each tool result\'s plain-language explanation). Do not invent data, transaction hashes, or payment details — OrbitGuard appends authoritative receipts automatically.',
           });
           continue;
         }

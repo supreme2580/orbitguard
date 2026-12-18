@@ -103,13 +103,63 @@ The payment engine is provider-agnostic: it validates whatever x402 challenge a 
 Rail402 lives only in the marketplace adapter
 (`apps/api/src/services/providers/rail402/`), behind a `MarketplaceProvider` interface.
 
+## Product experience
+
+- **Mission creation** takes one prompt, one total Testnet USDC budget, and an expiry. By default the
+  run uses **OrbitGuard's configured NVIDIA key** with no interaction; a secondary expandable
+  "Have your own NVIDIA API key?" section offers a masked input with Validate connection and a clear
+  way back to the default. A browser key stays in that tab's `sessionStorage`, is excluded from the
+  create payload, and is never returned by an API.
+- **The approval page shows exactly the text you wrote.** Internal Nemotron instructions, tool
+  descriptions, and backend policy text are never appended to or mixed into the user's mission prompt.
+- **Approval copy is plain language** ("Your spending protection"), not x402 implementation jargon.
+- **Agent activity is readable:** tool calls render as cards (service, interface, parameters, and the
+  model's own stated purpose), never as JSON-escaped strings; blank "model reasoning" events are never
+  rendered; the panel auto-follows new events but stops forcing the view when you scroll up, with a
+  "Jump to latest" control.
+- **Purchased Information** shows the actual data each settled purchase returned (readable key values
+  plus an expandable raw response). Denied or failed attempts never display a payload.
+- **The final report is Nemotron's Markdown answer to your original request**, informed by the
+  purchased data. The backend appends an authoritative `## Sources & Payment Receipts` section (amounts,
+  settlement statuses, transaction hashes, explorer links) from the real ledger — the model never
+  supplies hashes. Markdown is text end-to-end: a report beginning with `#` can never hit a
+  `JSON.parse`. The `.md` download is verified UTF-8 text; the JSON download is a structured envelope.
+- **Every outcome has a human-readable meaning.** A centralized registry
+  (`apps/api/src/services/outcomes/`) maps every policy denial, tool error, settlement state, wallet
+  failure, and inference error to a plain-language explanation and safe next action. Those explanations
+  are returned to Nemotron in every structured tool result and rendered in the UI; raw codes remain in
+  the audit record and an optional technical-details view. Unknown codes get a safe generic
+  classification — never an invented reason.
+- **Payment wallet choice.** Missions are funded either by the **OrbitGuard demo wallet** (backend
+  server key, automatic signing after approval) or by **your connected Stellar wallet** (Varial,
+  formerly Freighter — the officially documented Stellar browser wallet integration via
+  `@stellar/varial-sdk`). The selected payer is bound to the mission and displayed on it.
+
+### Personal wallet signing (the security boundary is unchanged)
+
+1. The wallet API exposes **no automatic network switch**: OrbitGuard reads the wallet's actual
+   network at connect time, refuses non-Testnet wallets with manual-switch instructions, and re-checks
+   the network immediately before every signature.
+2. When a personal-wallet mission reaches a purchase, OrbitGuard's policy gate runs and reserves
+   budget **first**. Only then does the backend build the exact USDC transfer authorization (bound to
+   payTo, amount, asset, network passphrase, expiration) and hand the preimage to your browser via a
+   session-scoped signing request.
+3. Your wallet signs that exact preimage; the Stellar SDK verifies the signature against the preimage
+   hash and re-simulates before the payment is submitted. The frontend can neither manufacture an
+   approved transaction nor alter recipient/amount after authorization.
+4. Rejection or timeout means nothing was signed and the reservation is released; OrbitGuard never
+   retries automatically. Private keys never leave the wallet extension, and no personal-wallet
+   signing flow has been tested with real Testnet funds yet (mocked-wallet tests only — see
+   `BUILD_STATUS.md`).
+
 ## Security architecture
 
 - **Pre-sign authorization gate.** The x402 client's `onBeforePaymentCreation` hook runs OrbitGuard's
   DB-backed policy. Returning `{ abort: true }` makes the SDK throw **before** `createPaymentPayload`
   — the signer cannot be invoked for a denied payment. Proven by automated tests that spy on the
   signer: over-budget, unapproved-recipient, wrong-network, wrong-asset, wrong-scheme, spoofed-origin
-  and settled-trust challenges all produce **zero signer invocations**.
+  and settled-trust challenges all produce **zero signer invocations**. The same gate protects
+  personal-wallet payments: the wallet is only asked to sign after authorization and reservation.
 - **Budget reservation lifecycle.** `QUOTED → RESERVED → SIGNING → SETTLED` (plus `DENIED`,
   `FAILED`, `UNCERTAIN`). Reservations are atomic and idempotent inside `BEGIN IMMEDIATE`
   transactions, serialized process-wide so concurrent purchases cannot overspend. Pre-sign failures
@@ -123,20 +173,22 @@ Rail402 lives only in the marketplace adapter
   (prefix spoofing rejected); paid requests use `redirect: 'error'`.
 - **Secrets.** The Ed25519 signing key lives only in the gitignored server `.env` (mode 600). A
   user-supplied NVIDIA key lives only in that browser tab's `sessionStorage`; it is excluded from
-  mission creation, never returned by an API, and redacted if an upstream error quotes it. No secret
-  material in bundles, logs, events, reports, or error responses. Raw `reasoning_content` from the
-  provider is dropped before persistence or display.
+  mission creation, never returned by an API, and redacted if an upstream error quotes it. A connected
+  personal wallet contributes only its **public** key and network to the server session; private keys
+  never leave the extension. No secret material in bundles, logs, events, reports, or error responses.
+  Raw `reasoning_content` from the provider is dropped before persistence or display.
 - **No fabricated evidence.** `SETTLED` requires a decoded `PAYMENT-RESPONSE` with `success: true`,
   a non-empty transaction id, and Horizon confirmation. Transaction hashes are never invented.
 
 ## Tech stack
 
-- **Frontend:** React 18, Vite, Tailwind (dark, accessible, single-accent design), Zustand, React Router, Lucide icons.
+- **Frontend:** React 18, Vite, Tailwind (dark, accessible, single-accent design), Zustand, React Router, Lucide icons, react-markdown (report rendering).
+- **Wallet:** `@stellar/varial-sdk` 7.0.0 (Varial — the current name of the Freighter extension SDK; `@stellar/freighter-api@6` stays compatible). SEP-43 `signAuthEntry`/`signTransaction` shapes match `@stellar/stellar-sdk`'s documented wallet callbacks. No `setNetwork` API exists, so Testnet switching is manual-with-verification.
 - **Backend:** Node 22, Fastify, Drizzle ORM, better-sqlite3, Zod.
 - **Shared:** TypeScript + Zod schemas, strict atomic-USDC helpers (BigInt-verified base units).
 - **Payments:** `@x402/fetch` / `@x402/stellar` / `@x402/core` 2.34.0, `@stellar/stellar-sdk` 17.5.0 (single deduped copy), Stellar Testnet USDC SAC, Horizon.
 - **LLM:** NVIDIA Nemotron 3 Ultra (`nvidia/nemotron-3-ultra-550b-a55b`) via `https://integrate.api.nvidia.com/v1`; real function/tool calling only, no deterministic fallback.
-- **Tests:** Vitest (mocked, no network), Playwright browser E2E with mocked API, opt-in live Testnet spend suite.
+- **Tests:** Vitest (117 mocked unit/integration tests, no network), Playwright browser E2E (48 tests across Chromium + 2 mobile projections, fully mocked API, mock wallet provider), opt-in live Testnet spend suite.
 
 ## Architecture
 
@@ -146,12 +198,14 @@ orbitguard/
 │   ├── web/                 # React frontend (pages: missions, approval, detail, services, activity, settings)
 │   └── api/
 │       └── src/
-│           ├── routes/      # missions, services (Bazaar), activity, health, wallet
+│           ├── routes/      # missions, services (Bazaar), activity, health, wallet (personal + signing bridge)
 │           ├── services/
 │           │   ├── x402/    # guarded payment client + policy gate (provider-agnostic)
 │           │   ├── providers/rail402/  # Bazaar discovery adapter (client, schemas, normalization)
 │           │   ├── policy/  # mission policy, approvals, lifecycle
 │           │   ├── agent/   # procurement workflow + report/receipt generation
+│           │   ├── outcomes/ # centralized human-readable outcome registry
+│           │   ├── wallet/  # personal-wallet signing bridge (session-scoped)
 │           │   └── stellar/ # Horizon lookups, settlement verification, wallet status
 │           ├── db/          # Drizzle schema + serialized transactions
 │           └── config/      # env validation, testnet-only enforcement
@@ -207,8 +261,8 @@ pnpm start          # run built API (node dist/server.js)
 ## Testing
 
 ```bash
-pnpm test           # 97 unit/integration tests, fully mocked, no network
-pnpm test:e2e       # Playwright browser flow with mocked API; no payments
+pnpm test           # 117 unit/integration tests, fully mocked, no network
+pnpm test:e2e       # 48 Playwright browser tests (3 projections), mocked API + mock wallet; no payments
 pnpm check          # lint + typecheck + test + build (must exit 0)
 pnpm test:testnet   # OPT-IN live Testnet spend (ENABLE_TESTNET_SPEND=true, tiny cap)
 ```

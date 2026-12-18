@@ -59,17 +59,32 @@ they conflict with this section or the code, the code is authoritative.
 5. **Payment boundary** — backend discovery resolves listing metadata and registers the exact
    allowlist/recipient rows at purchase time. The guarded x402 client validates the live challenge
    and runs policy **before** the server-side signer. `settled`-trust listings are rejected.
-6. **Report** — model findings and gap explanation, validated tool calls, activity trace, settled
-   purchases, denied attempts with OrbitGuard reason, itemized receipts, budget/spend/remaining, and
-   limitations.
+6. **Report** — the final report body is Nemotron's Markdown answer to the user's original prompt,
+   informed by the purchased data. The backend appends authoritative sections (Sources & Payment
+   Receipts, denied attempts, budget summary, limitations) from real ledger records; the model never
+   supplies hashes or amounts. Markdown is text end-to-end (`{format, content, reportMetadata}`
+   envelope; raw `.md` download) and is never JSON-parsed.
 7. **Honest status** — `RUNNING`, `COMPLETED`, `PARTIALLY_COMPLETED`, or `FAILED`. Provider errors
    are surfaced; there is no deterministic/extractive fallback or silent provider substitution.
-8. **NVIDIA key** — a browser-supplied key stays in tab-scoped `sessionStorage`, is excluded from
-   mission creation, and is never returned by an API. Server-default `LLM_API_KEY` is server-side
-   only. Raw `reasoning_content` is dropped before persistence/display.
-9. **Tests** — 97 mocked unit/integration tests plus 3 mocked Playwright browser projections. Live
-   Testnet settlements recorded before the Nemotron-only runtime prove the payment boundary, not a
-   completed live agentic run.
+8. **NVIDIA key** — OrbitGuard's configured key is the zero-interaction default. A browser-supplied
+   key stays in tab-scoped `sessionStorage`, is excluded from mission creation, and is never returned
+   by an API. Server-default `LLM_API_KEY` is server-side only. Raw `reasoning_content` is dropped
+   before persistence/display.
+9. **Outcomes** — a centralized registry maps every policy denial, tool error, settlement state,
+   wallet failure, inference error, and lifecycle failure to a plain-language explanation and safe
+   next action. Structured tool results carry these explanations so Nemotron explains outcomes
+   naturally; unknown codes get a safe generic classification, never an invented reason.
+10. **Payment wallet** — missions are funded by the OrbitGuard demo wallet (backend key, automatic
+    signing) or a connected personal Stellar wallet (`@stellar/varial-sdk`; Varial, formerly
+    Freighter). Personal-wallet payments preserve the boundary: policy gate + atomic reservation run
+    before the wallet is asked to sign; the session-scoped signing bridge hands the exact
+    authorization preimage to the owning browser session; the SDK verifies the signature and
+    re-simulates before submission. The wallet API has no automatic network switch, so Testnet is
+    verified at connect time and again immediately before each signature. Personal-wallet signing is
+    covered by mocked tests only — not yet live-tested with real funds.
+11. **Tests** — 117 mocked unit/integration tests plus 48 Playwright browser tests (3 projections,
+    mocked API + mock wallet provider). Live Testnet settlements recorded before the Nemotron-only
+    runtime prove the payment boundary, not a completed live agentic run.
 
 ---
 

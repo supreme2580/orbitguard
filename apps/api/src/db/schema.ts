@@ -41,6 +41,10 @@ export const missions = sqliteTable('missions', {
   completedAt: text('completed_at'),
   policyVersion: integer('policy_version').notNull().default(1),
   reportId: text('report_id'),
+  /** Payment wallet source: 'demo' (backend server key) or 'personal' (connected wallet). */
+  paymentWallet: text('payment_wallet').notNull().default('demo'),
+  /** Public address of the connected personal wallet bound to this mission, when used. */
+  paymentWalletAddress: text('payment_wallet_address'),
 }, (table) => ({
   statusIdx: index('missions_status_idx').on(table.status),
   createdAtIdx: index('missions_created_at_idx').on(table.createdAt),
@@ -161,6 +165,12 @@ export const paymentAttempts = sqliteTable('payment_attempts', {
   chainVerified: integer('chain_verified', { mode: 'boolean' }),
   chainLedger: integer('chain_ledger'),
   providerResponseDigest: text('provider_response_digest'),
+  /**
+   * The actual data returned by the paid service for SETTLED attempts, stored
+   * as a JSON string (size-capped). Only written after on-chain confirmation;
+   * denied/failed/uncertain attempts never store a payload.
+   */
+  responsePayload: text('response_payload'),
   createdAt: text('created_at').notNull(),
   updatedAt: text('updated_at').notNull(),
 }, (table) => ({

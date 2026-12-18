@@ -176,7 +176,64 @@
   
   /* Layout */
   .sidebar {
-    @apply fixed left-0 top-0 h-full w-[min(84vw,224px)] bg-surface border-r border-border flex flex-col z-50 lg:w-sidebar;
+    @apply fixed left-0 top-0 h-full w-[min(86vw,264px)] bg-surface border-r border-border flex flex-col z-50 lg:w-sidebar;
+  }
+
+  .btn-sm {
+    @apply px-2.5 py-1.5 text-xs;
+  }
+
+  /* Rendered Markdown report body */
+  .markdown-body {
+    @apply text-sm text-text-secondary leading-relaxed;
+  }
+  .markdown-body h1 {
+    @apply text-xl font-semibold text-text mt-4 mb-2 first:mt-0;
+  }
+  .markdown-body h2 {
+    @apply text-lg font-semibold text-text mt-4 mb-2 first:mt-0;
+  }
+  .markdown-body h3 {
+    @apply text-base font-semibold text-text mt-3 mb-1.5 first:mt-0;
+  }
+  .markdown-body p {
+    @apply my-2 break-words;
+  }
+  .markdown-body ul {
+    @apply list-disc pl-5 my-2 space-y-1;
+  }
+  .markdown-body ol {
+    @apply list-decimal pl-5 my-2 space-y-1;
+  }
+  .markdown-body a {
+    @apply text-accent hover:underline break-all;
+  }
+  .markdown-body code {
+    @apply font-mono text-xs bg-surface-raised px-1.5 py-0.5 rounded-control break-all;
+  }
+  .markdown-body pre {
+    @apply bg-bg rounded-control p-3 overflow-x-auto my-2;
+  }
+  .markdown-body pre code {
+    @apply bg-transparent p-0;
+  }
+  .markdown-body blockquote {
+    @apply border-l-2 border-border pl-3 italic my-2;
+  }
+  .markdown-body table {
+    @apply w-full text-sm my-2 block overflow-x-auto;
+  }
+  .markdown-body th {
+    @apply text-left py-1.5 px-2 font-medium text-text border-b border-border;
+  }
+  .markdown-body td {
+    @apply py-1.5 px-2 border-b border-border/50 break-words;
+  }
+  .markdown-body hr {
+    @apply border-border my-4;
+  }
+  .markdown-body strong {
+    @apply text-text font-medium;
   }
   
   .header {

@@ -81,10 +81,16 @@ export const missionsApi = {
       method: 'POST',
     }),
 
-  run: (id: string, userLlmApiKey?: string) =>
+  run: (
+    id: string,
+    options: { userLlmApiKey?: string; paymentWallet?: 'demo' | 'personal' } = {}
+  ) =>
     request<any>(`/missions/${id}/run`, {
       method: 'POST',
-      body: JSON.stringify({ userLlmApiKey }),
+      body: JSON.stringify({
+        userLlmApiKey: options.userLlmApiKey,
+        paymentWallet: options.paymentWallet ?? 'demo',
+      }),
     }),
 
   pause: (id: string) => request<any>(`/missions/${id}/pause`, { method: 'POST' }),
@@ -93,15 +99,131 @@ export const missionsApi = {
 
   end: (id: string) => request<any>(`/missions/${id}/end`, { method: 'POST' }),
 
-  getReport: (id: string, format?: 'markdown' | 'json') => {
-    const url = format ? `/missions/${id}/report?format=${format}` : `/missions/${id}/report`;
-    return request<any>(url);
+  /**
+   * Report envelope: { format: 'markdown', content: <markdown TEXT>, reportMetadata }.
+   * The Markdown content is a plain string and is never JSON-parsed as markdown.
+   */
+  getReport: (id: string) => request<ReportEnvelope>(`/missions/${id}/report`),
+
+  /**
+   * Raw Markdown download. Fetched as TEXT (not JSON) so a report beginning
+   * with '#' can never trigger a JSON parse error.
+   */
+  downloadReportMarkdown: async (id: string): Promise<string> => {
+    const response = await fetch(`${API_BASE}/missions/${id}/report?format=markdown`, {
+      credentials: 'include',
+    });
+    if (!response.ok) {
+      throw new ApiError('DOWNLOAD_FAILED', `Report download failed (HTTP ${response.status})`, false);
+    }
+    return response.text();
   },
+
+  /** Structured JSON export envelope (distinct from the Markdown download). */
+  downloadReportJson: (id: string) => request<ReportEnvelope>(`/missions/${id}/report?format=json`),
 
   getActivity: (id: string, since?: string) => {
     const url = since ? `/missions/${id}/activity?since=${since}` : `/missions/${id}/activity`;
     return request<any>(url);
   },
+};
+
+// ============================================================================
+// Report envelope types
+// ============================================================================
+
+export interface PaymentReceipt {
+  serviceKey: string;
+  resource: string;
+  interface: string;
+  amountUsdc: string;
+  status: string;
+  chainVerified: boolean | null;
+  chainLedger: number | null;
+  denialCode: string | null;
+  denialExplanation: string | null;
+  transactionHash: string | null;
+  explorerUrl: string | null;
+  purchased: boolean;
+}
+
+export interface ReportMetadata {
+  id: string;
+  missionId: string;
+  title: string;
+  summary: string;
+  agentMode: string;
+  createdAt: string;
+  sources: Array<{
+    id: string;
+    title: string;
+    url: string;
+    sourceDomain: string;
+    transactionHash?: string;
+    amountUnits?: number;
+  }>;
+  paymentReceipts: PaymentReceipt[];
+  budget: {
+    totalUsdc: string;
+    spentUsdc: string;
+    reservedUsdc: string;
+    remainingUsdc: string;
+    settledCount: number;
+    deniedCount: number;
+    uncertainCount: number;
+  };
+}
+
+export interface ReportEnvelope {
+  format: 'markdown';
+  content: string;
+  reportMetadata: ReportMetadata;
+}
+
+// ============================================================================
+// Personal wallet (connected Stellar wallet) endpoints
+// ============================================================================
+
+export interface PersonalWalletStatus {
+  connected: boolean;
+  publicKey?: string;
+  network?: string;
+  networkPassphrase?: string;
+  connectedAt?: string;
+  caip2Network?: string;
+  usdcBalance?: string | null;
+  usdcBalanceUnits?: number;
+  balancesAvailable?: boolean;
+  hasTrustline?: boolean;
+  xlmBalance?: string | null;
+  testnetOnly?: boolean;
+}
+
+export interface WalletSignRequest {
+  id: string;
+  missionId: string;
+  walletAddress: string;
+  authEntryXdr: string;
+  networkPassphrase?: string;
+  address?: string;
+  createdAt: string;
+  expiresAt: string;
+  description: string;
+}
+
+export const walletApi = {
+  personal: () => request<PersonalWalletStatus>('/wallet/personal'),
+
+  disconnect: () => request<{ connected: boolean }>('/wallet/personal/disconnect', { method: 'POST' }),
+
+  signRequests: () =>
+    request<{ items: WalletSignRequest[]; timeoutMs: number }>('/wallet/sign-requests'),
+
+  completeSignRequest: (id: string, result: { signedAuthEntry?: string; error?: string }) =>
+    request<{ completed: boolean }>(`/wallet/sign-requests/${id}/complete`, {
+      method: 'POST',
+      body: JSON.stringify(result),
+    }),
 };
 
 // Services — live Rail402 Bazaar discovery

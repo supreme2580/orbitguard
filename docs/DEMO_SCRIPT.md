@@ -153,24 +153,55 @@ wrong-network/asset/scheme, spoofed-origin, and settled-trust challenges. `nemot
 `ai-agent.test.ts` prove tool validation, structured denials, partial completion, and provider-error
 failure without a fallback.
 
-## 7. Verification checklist for judges
+## 7. Payment wallet choice (demo vs personal)
+
+The mission page and Settings show which wallet funds purchases:
+
+- **OrbitGuard demo wallet** — the project's Testnet payer; the backend signs automatically after
+  approval. The secret never leaves the server.
+- **My Stellar wallet** — connect Varial (formerly Freighter). OrbitGuard verifies the wallet's actual
+  network is Testnet (the wallet API has no automatic switch, so wrong networks get manual-switch
+  instructions), reads balances/trustline from Horizon, and binds only the public key to your session.
+  When a purchase is approved by policy, your wallet is asked to sign the exact payment authorization
+  OrbitGuard built — recipient, amount, asset, network, and expiry are never frontend-choosable, and
+  the signature is verified before submission. Rejecting or timing out means nothing was signed and
+  OrbitGuard never retries automatically.
+
+**Honesty note:** the personal-wallet signing flow is covered by mocked-wallet tests and a read-only
+live backend smoke test; it has **not** yet been exercised with a real wallet signing a real Testnet
+purchase. Do not claim otherwise during the demo.
+
+## 8. Purchased data and the final report
+
+- **Purchased Information** on the mission page shows the actual payload each settled purchase
+  returned (readable values + expandable raw response). Denied attempts never show a payload.
+- The **final report** is Nemotron's Markdown answer to the original mission prompt, informed by the
+  purchased data. The backend appends `## Sources & Payment Receipts` with authoritative amounts,
+  statuses, transaction hashes, and explorer links — the model never supplies hashes.
+- **Download** produces a verified UTF-8 `.md` file (model answer + receipts appendix); **JSON**
+  downloads a structured envelope. Markdown is text end-to-end — a report starting with `#` can never
+  trigger a JSON parse error (regression-tested).
+
+## 9. Verification checklist for judges
 
 - `curl localhost:4000/api/health` → healthy marketplace and connected database.
 - `curl localhost:4000/api/ai/provider` → NVIDIA provider, model, and budget notice.
 - `curl localhost:4000/api/activity?missionId=<id>` → tool, policy, settlement, and denial events.
 - Open any recorded hash at Stellar Expert → successful Testnet transaction; payer debited exactly
   the amount.
-- `pnpm test` → 97 mocked tests. `pnpm test:e2e` → 3 browser projections with a mocked API.
+- `pnpm test` → 117 mocked tests. `pnpm test:e2e` → 48 browser tests (3 projections) with a mocked
+  API and mock wallet provider.
 - `pnpm check` → lint + typecheck + tests + production build.
 
-## 8. What is mocked, what is real
+## 10. What is mocked, what is real
 
 | Layer | Mocked in tests | Real in current runtime / recorded evidence |
 |---|---|---|
 | Bazaar discovery | fixture-shaped responses | live `testnet.rail402.dev`, filtered to `stellar:testnet` |
 | NVIDIA tool calling | mocked chat-completions responses | real `integrate.api.nvidia.com/v1` function calls |
 | 402 challenge / MCP `_meta` | fixture shapes from live captures | live seller responses |
-| Signing | spy, zero real keys | real Ed25519 server-side key |
+| Signing (demo wallet) | spy, zero real keys | real Ed25519 server-side key |
+| Signing (personal wallet) | mock wallet provider via test hook | **not live-tested yet** — signing bridge + verification covered by mocked tests only |
 | Settlement + chain verification | simulated hash + mocked lookup | real Horizon confirmations (recorded above) |
-| Wallet balance | fixture payload | live Horizon read (`Unavailable` on error) |
+| Wallet balance | fixture payload | live Horizon read (`Unavailable` on error); personal-wallet connect smoke-tested live (read-only) |
 | Browser E2E | all `/api` routes via `page.route` | Vite app only; no API, no key, no payment |

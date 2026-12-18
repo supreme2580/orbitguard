@@ -29,6 +29,8 @@ export type { AgentActivityEvent, AgentExecutionContext } from '../llm/nemotron'
 import { formatUSDC } from '@orbitguard/shared';
 import { rail402Provider } from '../providers/rail402/rail402.provider';
 import { approveRecipient, registerMissionService } from '../policy';
+import { describeOutcome } from '../outcomes';
+import { createWalletBridgeSigner } from '../wallet';
 
 function isStringRecord(value: unknown): value is Record<string, string> {
   return (
@@ -39,11 +41,24 @@ function isStringRecord(value: unknown): value is Record<string, string> {
   );
 }
 
+export interface MissionRunOptions {
+  /** Which wallet funds purchases: backend demo key or the connected personal wallet. */
+  paymentWallet?: 'demo' | 'personal';
+  /** Server session id owning the connected personal wallet (required for 'personal'). */
+  walletSessionId?: string;
+  /** Public address of the connected personal wallet. */
+  walletAddress?: string;
+}
+
 /**
  * Execute an AI-assisted mission where Nemotron drives the procurement decisions.
  * This is the main entry point called from the API route after owner approval.
  */
-export async function executeAiMission(missionId: string, userLlmApiKey?: string): Promise<{
+export async function executeAiMission(
+  missionId: string,
+  userLlmApiKey?: string,
+  runOptions: MissionRunOptions = {}
+): Promise<{
   success: boolean;
   reportId?: string;
   error?: string;
@@ -98,14 +113,35 @@ export async function executeAiMission(missionId: string, userLlmApiKey?: string
     const mission = await db.query.missions.findFirst({
       where: eq(schema.missions.id, missionId),
     });
-    if (!mission) throw new Error('Mission not found');
+    if (!mission) throw new Error('MISSION_NOT_FOUND: Mission not found');
     if (mission.status !== 'APPROVED' && mission.status !== 'RUNNING') {
-      throw new Error(`Mission status ${mission.status} cannot run`);
+      throw new Error(
+        `MISSION_INVALID_STATE: Mission status ${mission.status} cannot run`
+      );
+    }
+
+    // Resolve the payment wallet. The selected payer is bound to the mission
+    // and is the account that actually funds every purchase in this run.
+    const paymentWallet: 'demo' | 'personal' =
+      runOptions.paymentWallet === 'personal' ? 'personal' : 'demo';
+    let walletAddress: string | undefined;
+    if (paymentWallet === 'personal') {
+      if (!runOptions.walletAddress || !runOptions.walletSessionId) {
+        throw new Error(
+          'WALLET_NOT_CONNECTED: Connect your Stellar wallet (on Testnet) before running this mission with personal-wallet funding'
+        );
+      }
+      walletAddress = runOptions.walletAddress;
     }
 
     await db
       .update(schema.missions)
-      .set({ status: 'RUNNING', startedAt: mission.startedAt ?? nowISO() })
+      .set({
+        status: 'RUNNING',
+        startedAt: mission.startedAt ?? nowISO(),
+        paymentWallet,
+        paymentWalletAddress: walletAddress ?? null,
+      })
       .where(eq(schema.missions.id, missionId));
 
     await logEvent(
@@ -114,7 +150,12 @@ export async function executeAiMission(missionId: string, userLlmApiKey?: string
       'MISSION_STARTED',
       'SUCCESS',
       `AI mission started: ${mission.name}`,
-      { missionName: mission.name, agentMode: 'ai_assisted' }
+      {
+        missionName: mission.name,
+        agentMode: 'ai_assisted',
+        paymentWallet,
+        ...(walletAddress ? { paymentWalletAddress: walletAddress } : {}),
+      }
     );
 
     // Create Nemotron client (user key overrides server default)
@@ -164,7 +205,11 @@ export async function executeAiMission(missionId: string, userLlmApiKey?: string
         case 'purchase_service': {
           const serviceKey = typeof args.serviceKey === 'string' ? args.serviceKey : '';
           const parameters = isStringRecord(args.parameters) ? args.parameters : {};
-          const result = await purchaseService(missionId, serviceKey, parameters);
+          const result = await purchaseService(missionId, serviceKey, parameters, {
+            paymentWallet,
+            walletSessionId: runOptions.walletSessionId,
+            walletAddress,
+          });
           if (result.paymentAttemptId) paymentAttemptIds.push(result.paymentAttemptId);
 
           addActivity({
@@ -176,8 +221,15 @@ export async function executeAiMission(missionId: string, userLlmApiKey?: string
               status: result.status,
               denialCode: result.denialCode,
               denialMessage: result.denialMessage,
+              // Plain-language interpretation for the UI; the raw code stays
+              // in the audit record and the optional technical view.
+              explanation: result.explanation,
+              nextAction: result.nextAction,
               amountUnits: result.amountUnits,
               transactionHash: result.transactionHash,
+              ...(paymentWallet === 'personal' && walletAddress
+                ? { payer: 'personal', payerAddress: walletAddress }
+                : { payer: 'demo' }),
             },
           });
 
@@ -296,9 +348,23 @@ export async function executeAiMission(missionId: string, userLlmApiKey?: string
  * No pre-filtering - the agent sees the full catalog and decides what's relevant.
  */
 async function discoverServices(query?: string): Promise<DiscoverServicesResult> {
-  const services = query?.trim()
-    ? await rail402Provider.search(query.trim(), 50)
-    : await rail402Provider.discover({ limit: 100 });
+  let services;
+  try {
+    services = query?.trim()
+      ? await rail402Provider.search(query.trim(), 50)
+      : await rail402Provider.discover({ limit: 100 });
+  } catch {
+    const outcome = describeOutcome('PROVIDER_UNAVAILABLE');
+    return {
+      services: [],
+      count: 0,
+      outcome: {
+        code: outcome.code,
+        explanation: outcome.explanation,
+        ...(outcome.nextAction ? { nextAction: outcome.nextAction } : {}),
+      },
+    };
+  }
 
   const modelServices: ModelServiceInfo[] = services.map((s) => ({
     serviceKey: s.serviceKey,
@@ -318,12 +384,53 @@ async function discoverServices(query?: string): Promise<DiscoverServicesResult>
 /**
  * Inspect a specific service in detail from the live catalog.
  */
-async function inspectService(serviceKey: string): Promise<InspectServiceResult | { error: string }> {
-  const services = await rail402Provider.discover({ limit: 200 });
+async function inspectService(serviceKey: string): Promise<InspectServiceResult> {
+  let services;
+  try {
+    services = await rail402Provider.discover({ limit: 200 });
+  } catch {
+    const outcome = describeOutcome('PROVIDER_UNAVAILABLE');
+    return {
+      serviceKey,
+      resourceUrl: '',
+      resourceType: 'http',
+      method: 'GET',
+      description: '',
+      priceUnits: 0,
+      trust: 'settled',
+      payTo: '',
+      asset: '',
+      network: '',
+      scheme: '',
+      outcome: {
+        code: outcome.code,
+        explanation: outcome.explanation,
+        ...(outcome.nextAction ? { nextAction: outcome.nextAction } : {}),
+      },
+    };
+  }
   const svc = services.find((s) => s.serviceKey === serviceKey);
 
   if (!svc) {
-    return { error: `Service ${serviceKey} not found in Rail402 catalog` };
+    const outcome = describeOutcome('SERVICE_NOT_FOUND');
+    return {
+      serviceKey,
+      resourceUrl: '',
+      resourceType: 'http',
+      method: 'GET',
+      description: `Service ${serviceKey} not found in Rail402 catalog`,
+      priceUnits: 0,
+      trust: 'settled',
+      payTo: '',
+      asset: '',
+      network: '',
+      scheme: '',
+      outcome: {
+        code: outcome.code,
+        explanation: outcome.explanation,
+        ...(outcome.nextAction ? { nextAction: outcome.nextAction } : {}),
+      },
+    };
   }
 
   return {
@@ -356,32 +463,71 @@ function toModelInputExample(value: unknown): Record<string, unknown> | undefine
 async function purchaseService(
   missionId: string,
   serviceKey: string,
-  parameters: Record<string, string>
+  parameters: Record<string, string>,
+  runOptions: {
+    paymentWallet: 'demo' | 'personal';
+    walletSessionId?: string;
+    walletAddress?: string;
+  }
 ): Promise<PurchaseServiceResult> {
+  /** Annotate any result with the registry's plain-language interpretation. */
+  const withOutcome = <T extends PurchaseServiceResult>(
+    result: T,
+    code: string | undefined
+  ): T => {
+    const outcome = describeOutcome(code);
+    return {
+      ...result,
+      explanation: outcome.explanation,
+      ...(outcome.nextAction ? { nextAction: outcome.nextAction } : {}),
+    };
+  };
+
   // Resolve the listing from backend discovery. The model never supplies the
   // URL, payTo, asset, network, scheme, or price.
-  const services = await rail402Provider.discover({ limit: 200 });
+  let services;
+  try {
+    services = await rail402Provider.discover({ limit: 200 });
+  } catch (error) {
+    return withOutcome(
+      {
+        success: false,
+        paymentAttemptId: '',
+        status: 'error',
+        denialCode: 'PROVIDER_UNAVAILABLE',
+        error: `Marketplace discovery failed: ${error instanceof Error ? error.message : 'unknown'}`,
+      },
+      'PROVIDER_UNAVAILABLE'
+    );
+  }
   const svc = services.find((s) => s.serviceKey === serviceKey);
 
   if (!svc) {
-    return {
-      success: false,
-      paymentAttemptId: '',
-      status: 'error',
-      error: `Service ${serviceKey} not found in Rail402 catalog`,
-    };
+    return withOutcome(
+      {
+        success: false,
+        paymentAttemptId: '',
+        status: 'error',
+        denialCode: 'SERVICE_NOT_FOUND',
+        error: `Service ${serviceKey} not found in Rail402 catalog`,
+      },
+      'SERVICE_NOT_FOUND'
+    );
   }
 
   // `settled` is the weakest Bazaar trust level and is never accepted, even
   // when the model asks for it. Denied before the signer is invoked.
   if (svc.trust === 'settled') {
-    return {
-      success: false,
-      paymentAttemptId: '',
-      status: 'denied',
-      denialCode: 'TRUST_NOT_APPROVED',
-      denialMessage: `Listing trust "settled" is not approved for autonomous purchasing`,
-    };
+    return withOutcome(
+      {
+        success: false,
+        paymentAttemptId: '',
+        status: 'denied',
+        denialCode: 'TRUST_NOT_APPROVED',
+        denialMessage: `Listing trust "settled" is not accepted by policy`,
+      },
+      'TRUST_NOT_APPROVED'
+    );
   }
 
   // Backend-owned execution limit, not a user-configured control.
@@ -396,13 +542,16 @@ async function purchaseService(
       )
     );
   if ((callCountResult[0]?.count ?? 0) >= 3) {
-    return {
-      success: false,
-      paymentAttemptId: '',
-      status: 'denied',
-      denialCode: 'REQUEST_LIMIT_REACHED',
-      denialMessage: `Service ${serviceKey} call limit reached for this mission`,
-    };
+    return withOutcome(
+      {
+        success: false,
+        paymentAttemptId: '',
+        status: 'denied',
+        denialCode: 'REQUEST_LIMIT_REACHED',
+        denialMessage: `Service ${serviceKey} call limit reached for this mission`,
+      },
+      'REQUEST_LIMIT_REACHED'
+    );
   }
 
   // Allowlist the exact backend-discovered listing and approve its (origin,
@@ -453,6 +602,22 @@ async function purchaseService(
 
   const requestId = generateId();
 
+  // Personal-wallet mode: the SDK will delegate authorization-entry signing to
+  // the user's browser wallet through the session-scoped bridge. The policy
+  // gate still runs and reserves budget before that signer is ever invoked.
+  const walletPayer =
+    runOptions.paymentWallet === 'personal' &&
+    runOptions.walletSessionId &&
+    runOptions.walletAddress
+      ? createWalletBridgeSigner({
+          missionId,
+          sessionId: runOptions.walletSessionId,
+          walletAddress: runOptions.walletAddress,
+          describe: () =>
+            `Purchase "${serviceKey}" — OrbitGuard has validated the seller's payment request and reserved mission budget. Your wallet will be asked to sign the exact payment authorization.`,
+        })
+      : undefined;
+
   try {
     const result = await executeGuardedPayment({
       missionId,
@@ -462,6 +627,7 @@ async function purchaseService(
       resourceUrl,
       resourceType: svc.resourceType as 'http' | 'mcp',
       body,
+      ...(walletPayer ? { walletPayer } : {}),
     });
 
     const attempt = result.paymentAttemptId
@@ -471,49 +637,80 @@ async function purchaseService(
       : undefined;
 
     if (!result.success) {
-      return {
-        success: false,
-        paymentAttemptId: result.paymentAttemptId,
-        status: attempt?.status === 'DENIED' ? 'denied' : 'error',
-        denialCode: attempt?.denialCode ?? undefined,
-        denialMessage: attempt?.denialCode
-          ? `Denied by OrbitGuard policy: ${attempt.denialCode}`
-          : result.error,
-        transactionHash: attempt?.transactionHash ?? undefined,
-        amountUnits: attempt?.amountUnits ?? undefined,
-      };
+      const code = attempt?.denialCode ?? 'NO_PAYMENT_CHALLENGE';
+      return withOutcome(
+        {
+          success: false,
+          paymentAttemptId: result.paymentAttemptId,
+          status: attempt?.status === 'DENIED' ? 'denied' : 'error',
+          denialCode: attempt?.denialCode ?? undefined,
+          denialMessage: attempt?.denialCode
+            ? `Denied by OrbitGuard policy: ${attempt.denialCode}`
+            : result.error,
+          transactionHash: attempt?.transactionHash ?? undefined,
+          amountUnits: attempt?.amountUnits ?? undefined,
+        },
+        code
+      );
     }
 
-    return {
-      success: true,
-      paymentAttemptId: result.paymentAttemptId,
-      status: 'settled',
-      transactionHash: result.transactionHash ?? attempt?.transactionHash ?? undefined,
-      chainVerified: attempt?.chainVerified ?? true,
-      amountUnits: attempt?.amountUnits ?? 0,
-      responseData: result.responseData,
-    };
+    return withOutcome(
+      {
+        success: true,
+        paymentAttemptId: result.paymentAttemptId,
+        status: 'settled',
+        transactionHash: result.transactionHash ?? attempt?.transactionHash ?? undefined,
+        chainVerified: attempt?.chainVerified ?? true,
+        amountUnits: attempt?.amountUnits ?? 0,
+        responseData: result.responseData,
+      },
+      'PURCHASE_SETTLED'
+    );
   } catch (error) {
     if (error instanceof PolicyDeniedError) {
       const attempt = await db.query.paymentAttempts.findFirst({
         where: eq(schema.paymentAttempts.id, error.paymentAttemptId),
       });
-      return {
-        success: false,
-        paymentAttemptId: error.paymentAttemptId,
-        status: 'denied',
-        denialCode: error.code,
-        denialMessage: `Purchase denied by OrbitGuard policy: ${error.code}`,
-        amountUnits: attempt?.amountUnits ?? 0,
-      };
+      return withOutcome(
+        {
+          success: false,
+          paymentAttemptId: error.paymentAttemptId,
+          status: 'denied',
+          denialCode: error.code,
+          denialMessage: `Purchase denied by OrbitGuard policy: ${error.code}`,
+          amountUnits: attempt?.amountUnits ?? 0,
+        },
+        error.code
+      );
     }
     if (error instanceof PaymentStatusUncertainError) {
-      return {
-        success: false,
-        paymentAttemptId: error.paymentAttemptId,
-        status: 'uncertain',
-        denialMessage: 'Settlement outcome uncertain; reservation retained',
-      };
+      return withOutcome(
+        {
+          success: false,
+          paymentAttemptId: error.paymentAttemptId,
+          status: 'uncertain',
+          denialMessage: 'Settlement outcome uncertain; reservation retained',
+        },
+        'PAYMENT_STATUS_UNCERTAIN'
+      );
+    }
+    // Wallet-level failures surface as pre-signing errors: nothing signed,
+    // reservation released by the payment layer.
+    const message = error instanceof Error ? error.message : String(error);
+    const walletCode = message.startsWith('WALLET_')
+      ? message.split(':')[0]
+      : undefined;
+    if (walletCode) {
+      return withOutcome(
+        {
+          success: false,
+          paymentAttemptId: '',
+          status: 'error',
+          denialCode: walletCode,
+          error: message,
+        },
+        walletCode
+      );
     }
     throw error;
   }
@@ -543,7 +740,15 @@ async function getMissionBudget(missionId: string): Promise<{
 }
 
 /**
- * Generate the final AI-assisted mission report with activity trace
+ * Build the final mission report.
+ *
+ * The body is the model's actual Markdown answer to the user's original
+ * mission, informed by the data it purchased. The backend then appends the
+ * authoritative Sources & Payment Receipts, denied attempts, budget summary,
+ * and limitations sections from real ledger records. The model never supplies
+ * transaction hashes, amounts, or settlement statuses — those come exclusively
+ * from the database. Markdown is treated as text end-to-end; it is never
+ * passed through JSON.parse.
  */
 async function generateAiReport(
   missionId: string,
@@ -566,8 +771,9 @@ async function generateAiReport(
     where: eq(schema.paymentAttempts.missionId, missionId),
   });
 
-  const settledAttempts = attempts.filter(a => a.status === 'SETTLED');
-  const deniedAttempts = attempts.filter(a => a.status === 'DENIED');
+  const settledAttempts = attempts.filter((a) => a.status === 'SETTLED');
+  const deniedAttempts = attempts.filter((a) => a.status === 'DENIED');
+  const uncertainAttempts = attempts.filter((a) => a.status === 'UNCERTAIN');
 
   const sources = settledAttempts.map((a, i) => {
     let domain = 'unknown';
@@ -588,145 +794,71 @@ async function generateAiReport(
     };
   });
 
-  // Build activity trace section
-  const activityLines: string[] = [];
-  activityLines.push('## Agent Activity Trace');
-  activityLines.push('');
-  activityLines.push('_This trace records the actual model decisions, tool calls, and OrbitGuard policy outcomes._');
-  activityLines.push('');
-
-  for (const event of activityTrace) {
-    const time = new Date(event.timestamp).toLocaleTimeString();
-    const d = event.data as Record<string, unknown>;
-    switch (event.type) {
-      case 'model_start':
-        activityLines.push(`- **${time}** Model started: ${String(d.model)} (${String(d.provider)})`);
-        break;
-      case 'model_reasoning':
-        if (d.summary) {
-          activityLines.push(`- **${time}** Reasoning: ${String(d.summary)}`);
-        }
-        if (d.toolCalls && Array.isArray(d.toolCalls)) {
-          for (const tc of d.toolCalls) {
-            if (tc && typeof tc === 'object' && 'name' in tc) {
-              activityLines.push(`  - Tool call: ${String(tc.name)}(${JSON.stringify(tc.args).slice(0, 200)})`);
-            }
-          }
-        }
-        break;
-      case 'tool_call':
-        activityLines.push(
-          `- **${time}** Nemotron called \`${String(d.name)}\` with validated args: \`${JSON.stringify(d.args ?? {}).slice(0, 400)}\``
-        );
-        break;
-      case 'tool_result':
-        activityLines.push(
-          `- **${time}** Backend tool \`${String(d.name)}\` returned${d.validatedArgs ? ` for args \`${JSON.stringify(d.validatedArgs).slice(0, 300)}\`` : ''}`
-        );
-        break;
-      case 'policy_decision':
-        activityLines.push(
-          `- **${time}** OrbitGuard policy: ${String(d.status ?? '').toUpperCase()}${d.denialCode ? ` (${String(d.denialCode)})` : ''}${d.denialMessage ? ` — ${String(d.denialMessage)}` : ''}`
-        );
-        break;
-      case 'settlement':
-        activityLines.push(
-          `- **${time}** SETTLED: \`${String(d.transactionHash ?? '').slice(0, 16)}...\` (${formatUSDC(Number(d.amountUnits) || 0)} USDC)`
-        );
-        break;
-      case 'report_generation':
-        activityLines.push(`- **${time}** Report generation`);
-        break;
-      case 'model_error':
-        activityLines.push(`- **${time}** ERROR: ${String(d.error)}`);
-        break;
-    }
-  }
+  // ---- The model's answer is the report body (Markdown text, not JSON) ----
+  const modelAnswer =
+    aiReport && aiReport.trim().length > 0
+      ? aiReport.trim()
+      : '_Nemotron did not produce a final written answer. The recorded tool outcomes, receipts, and budget summary below are the authoritative record of this mission._';
 
   const lines: string[] = [];
-  lines.push(`# ${mission.name}`);
+  lines.push(modelAnswer);
+  lines.push('');
+  lines.push('---');
+  lines.push('');
+  lines.push('## Sources & Payment Receipts');
   lines.push('');
   lines.push(
-    `_Prepared by the OrbitGuard AI procurement agent (Nemotron 3 Ultra) at ${createdAt}. Every resource below was purchased with Stellar Testnet USDC via x402; each settlement transaction is verifiable on-chain._`
+    '_Recorded by OrbitGuard from the actual payment ledger. Amounts, settlement statuses, and transaction hashes below are authoritative — they are not model-generated._'
   );
   lines.push('');
-  lines.push('## Mission');
-  lines.push('');
-  lines.push(mission.goal);
-  lines.push('');
-  lines.push('## Model Findings and Explanation of Gaps');
-  lines.push('');
-  lines.push(aiReport || '_The model produced no final explanation. Limitations are listed below from the recorded tool outcomes._');
-  lines.push('');
-  lines.push('## Validated Tool Calls');
-  lines.push('');
-  const modelToolCalls = activityTrace.filter((e) => e.type === 'tool_call');
-  if (modelToolCalls.length === 0) {
-    lines.push('_No tool calls were recorded._');
+
+  if (settledAttempts.length === 0) {
+    lines.push('_No purchases settled for this mission._');
+    lines.push('');
   } else {
-    modelToolCalls.forEach((event, i) => {
-      const d = event.data as Record<string, unknown>;
+    settledAttempts.forEach((a, i) => {
+      const interfaceLabel =
+        a.httpMethod === 'POST' && (a.route || '').includes('/mcp')
+          ? 'MCP tool call'
+          : `HTTP ${a.httpMethod}`;
+      lines.push(`### ${i + 1}. ${a.serviceKey} — purchased`);
+      lines.push('');
+      lines.push(`- **Resource:** \`${a.resourceUrl || a.route}\``);
+      lines.push(`- **Interface:** ${interfaceLabel}`);
+      lines.push(`- **Amount paid:** ${formatUSDC(a.amountUnits)} USDC (Stellar Testnet)`);
       lines.push(
-        `${i + 1}. \`${String(d.name)}\` — args: \`${JSON.stringify(d.args ?? {}).slice(0, 500)}\``
+        a.chainVerified
+          ? `- **Settlement:** confirmed on-chain${a.chainLedger ? ` (ledger ${a.chainLedger})` : ''}`
+          : '- **Settlement:** reported success; on-chain confirmation pending'
+      );
+      lines.push(
+        a.transactionHash
+          ? `- **Transaction:** [\`${a.transactionHash}\`](https://stellar.expert/explorer/testnet/tx/${a.transactionHash})`
+          : '- **Transaction:** none recorded'
+      );
+      lines.push('');
+    });
+  }
+
+  if (deniedAttempts.length > 0 || uncertainAttempts.length > 0) {
+    lines.push('### Attempts that did not result in a purchase');
+    lines.push('');
+    deniedAttempts.forEach((a, i) => {
+      const outcome = describeOutcome(a.denialCode ?? undefined);
+      lines.push(
+        `${i + 1}. **${a.serviceKey}** — denied before payment (${outcome.title}${a.denialCode ? `, code \`${a.denialCode}\`` : ''}). ${outcome.explanation} Requested amount: ${formatUSDC(a.amountUnits)} USDC. Signer invoked: no. Transaction: none.`
       );
     });
-  }
-  lines.push('');
-  lines.push(...activityLines);
-  lines.push('');
-  lines.push('## Purchased Resources (Settled)');
-  lines.push('');
-
-  settledAttempts.forEach((a, i) => {
-    lines.push(`### ${i + 1}. ${a.serviceKey}`);
-    lines.push('');
-    lines.push(`- **Resource:** \`${a.resourceUrl || a.route}\``);
-    lines.push(`- **Method:** ${a.httpMethod}`);
-    lines.push(`- **Price paid:** ${formatUSDC(a.amountUnits)} USDC (Stellar Testnet)`);
-    lines.push(
-      a.transactionHash
-        ? `- **Settlement transaction:** [\`${a.transactionHash}\`](https://stellar.expert/explorer/testnet/tx/${a.transactionHash}) (verified on-chain)`
-        : '- **Settlement transaction:** pending verification'
-    );
-    lines.push('');
-  });
-
-  lines.push('## Denied Purchase Attempts');
-  lines.push('');
-
-  if (deniedAttempts.length === 0) {
-    lines.push('_No purchases were denied._');
-  } else {
-    deniedAttempts.forEach((a, i) => {
-      lines.push(`### ${i + 1}. ${a.serviceKey} — DENIED`);
-      lines.push('');
-      lines.push(`- **Reason:** ${a.denialCode ?? 'Unknown'}`);
-      lines.push(`- **Requested amount:** ${formatUSDC(a.amountUnits)} USDC`);
-      lines.push(`- **Signer invoked:** No (denied before signing)`);
-      lines.push(`- **Transaction hash:** None`);
-      lines.push('');
+    uncertainAttempts.forEach((a, i) => {
+      const outcome = describeOutcome('PAYMENT_STATUS_UNCERTAIN');
+      lines.push(
+        `${deniedAttempts.length + i + 1}. **${a.serviceKey}** — settlement uncertain. ${outcome.explanation} Transaction recorded: ${a.transactionHash ? `\`${a.transactionHash}\`` : 'none'}.`
+      );
     });
-  }
-
-  lines.push('## Itemized Receipts');
-  lines.push('');
-  lines.push('| # | Service | Amount (USDC) | Payment attempt | Transaction | Status |');
-  lines.push('|---|---------|---------------|-----------------|-------------|--------|');
-  
-  let idx = 1;
-  for (const a of settledAttempts) {
-    lines.push(
-      `| ${idx++} | ${a.serviceKey} | ${formatUSDC(a.amountUnits)} | \`${a.id.slice(0, 8)}…\` | ${a.transactionHash ? `\`${a.transactionHash.slice(0, 10)}…\`` : '—'} | Settled |`
-    );
-  }
-  for (const a of deniedAttempts) {
-    lines.push(
-      `| ${idx++} | ${a.serviceKey} | ${formatUSDC(a.amountUnits)} | \`${a.id.slice(0, 8)}…\` | — | Denied (${a.denialCode}) |`
-    );
+    lines.push('');
   }
 
   const available = totalBudgetUnits - spentUnits - reservedUnits;
-  lines.push('');
   lines.push('## Budget Summary');
   lines.push('');
   lines.push(`- Total authorized budget: ${formatUSDC(totalBudgetUnits)} USDC`);
@@ -735,14 +867,21 @@ async function generateAiReport(
   lines.push(`- Remaining available: ${formatUSDC(available)} USDC`);
   lines.push(`- Successful purchases: ${settledAttempts.length}`);
   lines.push(`- Denied purchases: ${deniedAttempts.length}`);
+  if (uncertainAttempts.length > 0) {
+    lines.push(`- Uncertain settlements: ${uncertainAttempts.length}`);
+  }
   lines.push('');
 
   lines.push('## Limitations');
   lines.push('');
-  lines.push('- This report is based only on data successfully purchased through OrbitGuard\'s guarded payment system.');
-  lines.push('- Denied purchases returned no data and are not cited as sources.');
+  lines.push('- The answer above is based only on data successfully purchased through OrbitGuard\'s guarded payment system, plus any general model knowledge the model explicitly labeled as such.');
+  lines.push('- Denied or uncertain purchases returned no usable data and are not cited as sources.');
   lines.push('- Marketplace discovery metadata (listings, prices, descriptions) is not purchased data and should not be treated as verified.');
   lines.push('- Unverified transactions are not settled payments.');
+  lines.push('');
+  lines.push(
+    `_Agent run ${runId} · activity events: ${activityTrace.length} · report generated ${createdAt}_`
+  );
 
   await db.insert(schema.reports).values({
     id: reportId,

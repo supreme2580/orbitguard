@@ -10,6 +10,9 @@
   at `https://demo.rail402.dev`
 - **Status:** Agentic-only procurement flow implemented; payment signer gate, tool validation,
   atomic run claiming, live activity, honest terminal statuses, mocked E2E, and docs updated.
+  Pass 2 adds readable agent activity, model-authored Markdown reports with authoritative receipts,
+  purchased-payload inspection, a centralized outcome registry, draft editing, full responsive
+  coverage, and personal Stellar wallet funding behind the unchanged policy gate.
   `pnpm check` and `pnpm test:e2e` are green.
 - **Repository:** https://github.com/supreme2580/orbitguard
 
@@ -73,19 +76,92 @@
 - [x] Installed `@playwright/test` 1.66.0 and Chromium/WebKit browsers.
 - [x] Total mocked suite: **97 tests** (API 74, web 5, shared 18).
 
+### Pass 2: Product UX, agent reporting, wallet integration, reliability (2026-12-18) ✅
+
+Focused pass based on real frontend testing and product review.
+
+- [x] **NVIDIA key UX:** OrbitGuard's configured key is the zero-interaction default; personal key is
+      a secondary expandable section (masked input, Validate connection, clear return-to-default,
+      visible credential source). "NVIDIA API — not OpenAI" phrasing removed everywhere. Model shown
+      as "Nemotron 3 Ultra 550B A55B".
+- [x] **Prompt isolation:** the internal "explain gaps" sentence was removed from the default prompt
+      (it now lives only in the backend system prompt). The approval page renders exactly the user's
+      submitted text; backend stores `goal` verbatim.
+- [x] **Plain-language approval copy:** "Your spending protection" + Testnet-only/no-auto-retry
+      wording replaces the x402 jargon; technical enforcement stays in the backend.
+- [x] **Agent activity:** blank `model_reasoning` events eliminated (backend no longer emits them;
+      frontend never renders empty ones); tool calls render as readable cards (service, parameters as
+      rows, model-stated purpose, collapsed technical details); settlement links fixed to
+      stellar.expert.
+- [x] **Smart auto-scroll:** follows new events only while near the bottom; upward scrolling is never
+      fought; "Jump to latest (N)" control appears when away from the bottom.
+- [x] **Markdown report fixed at the root cause:** the frontend was calling `response.json()` on the
+      raw `text/markdown` download → `Unexpected token '#'`. Downloads now fetch raw text; the report
+      API returns a `{format, content, reportMetadata}` envelope; Markdown is text end-to-end and is
+      never JSON-parsed. Regression tests prove a `#`-leading report is stored, returned, rendered,
+      and downloaded correctly.
+- [x] **Report is the model's answer:** the final report body is Nemotron's Markdown response to the
+      user's original prompt (instructed via system prompt + final-answer nudge), with the backend
+      appending authoritative `## Sources & Payment Receipts`, denied attempts, budget summary, and
+      limitations from real ledger records. The model never supplies hashes/amounts.
+- [x] **Purchased Information:** settled attempts persist the actual returned payload
+      (`payment_attempts.response_payload`, size-capped with an explicit truncation envelope); the
+      mission page renders readable values plus expandable raw response. Denied/failed attempts never
+      show a payload.
+- [x] **Outcome registry:** `apps/api/src/services/outcomes/` centralizes plain-language meanings for
+      every policy denial, tool error, settlement state, wallet failure, inference error, and lifecycle
+      failure; structured tool results carry `explanation`/`nextAction`/`facts` so Nemotron explains
+      outcomes naturally; unknown codes get a safe generic classification. Raw codes remain in the
+      audit record and technical-details views.
+- [x] **Drafts:** Mission Control shows "Draft · editable" with an Edit action; `/missions/new?draft=id`
+      restores prompt/budget/expiry; saving PATCHes the same mission ID (no duplicates); approval page
+      offers Edit while draft.
+- [x] **Responsive:** sidebar widened to 248px with truncating brand + non-shrinking TESTNET badge;
+      Activity filters wrap at 320px; Settings issuer code breaks; mobile drawer closes on Escape /
+      overlay / nav selection with focus management and scroll lock; Playwright verifies zero
+      horizontal overflow at 320/360/390/768/1024/1280/1440 + landscape on every page.
+- [x] **Personal Stellar wallet:** `@stellar/varial-sdk` (Varial, formerly Freighter — officially
+      documented; `@stellar/freighter-api@6` remains compatible) connected behind a small adapter with
+      a test-injection hook. Connect verifies the wallet's actual network is TESTNET (no automatic
+      switch API exists → manual-switch instructions shown); balances/trustline read server-side from
+      Horizon; connection binds only the public key to the server session.
+- [x] **Personal wallet actually funds purchases:** `executeGuardedPayment` accepts a wallet payer;
+      the policy gate + atomic reservation run BEFORE the wallet is asked to sign; the session-scoped
+      signing bridge (`services/wallet/`) hands the exact authorization preimage to the owning browser
+      session; the SDK verifies the signature and re-simulates before submission; reject/timeout →
+      nothing signed, reservation released, never auto-retried. Wallet network is re-checked in the
+      browser immediately before every signature. Demo wallet keeps automatic server-side signing.
+- [x] **Payer binding & display:** mission rows carry `paymentWallet`/`paymentWalletAddress`; the run
+      request selects the payer; the mission page shows which wallet pays; settlement events record
+      the payer.
+- [x] **Mission Control fake metric removed:** "Testnet Spend This Week" (backend never returned it)
+      replaced with real "Total Missions".
+- [x] **Tests:** API 90 (incl. outcome registry, wallet bridge lifecycle, Markdown-report regression,
+      report envelope/raw download, payload+denial exposure, personal-run gating), web 9 (wallet
+      store incl. mock-provider connect/reject/wrong-network), shared 18. E2E expanded to 48 tests:
+      agentic flow, markdown download content verification, drafts, wallet (mock provider), responsive
+      viewports, drawer behavior.
+- [x] **Local backend journey smoke test** (real API + real DB + real Horizon, read-only): health,
+      provider status, create → approve → detail (goal verbatim, payer demo), report 404 before run,
+      personal run without wallet → `WALLET_NOT_CONNECTED`, wrong-network connect →
+      `WALLET_WRONG_NETWORK`, Testnet connect → live balance read, disconnect.
+
 ## Commands Run
 ```bash
 pnpm install
 pnpm --filter @orbitguard/web add -D @playwright/test@1.66.0
 pnpm --filter @orbitguard/web exec playwright install chromium webkit
-pnpm test           # 97/97 mocked tests, no network
-pnpm test:e2e       # 3/3 Playwright browser projections, mocked API, no payments
+pnpm --filter @orbitguard/web add @stellar/varial-sdk@7.0.0 react-markdown@9
+pnpm db:push                    # idempotent: adds payment_wallet(+address), response_payload columns
+pnpm test           # 117/117 mocked tests, no network
+pnpm test:e2e       # 48/48 Playwright tests (3 projections), mocked API + mock wallet, no payments
 pnpm check          # lint + typecheck + test + build → EXIT 0
+pnpm --filter @orbitguard/api dev   # local journey smoke test (read-only; no payments)
 ```
 
 ## Test Results
-- **Unit/integration tests:** 97/97 passing (API 74, web 5, shared 18), fully mocked ✅
-- **Browser E2E:** 3/3 passing (Chromium, mobile Chrome, mobile Safari) ✅
+- **Unit/integration tests:** 117/117 passing (API 90, web 9, shared 18), fully mocked ✅
+- **Browser E2E:** 48/48 passing (Chromium, mobile Chrome, mobile Safari) ✅
 - **Lint:** 0 errors all packages ✅
 - **Typecheck:** 0 errors all packages ✅
 - **Build:** API (tsc) + web (tsc + vite) ✅
@@ -119,13 +195,19 @@ pnpm check          # lint + typecheck + test + build → EXIT 0
    MVP-blocking).
 4. **No live-paid agentic run is claimed yet.** The recorded settlements predate the Nemotron-only
    runtime; current agentic coverage is mocked E2E plus a real Nemotron function-call smoke test.
-5. **Demo video** still to be recorded.
+5. **Personal-wallet payments are not live-tested.** The signing bridge, network verification, and
+   policy-before-signing order are covered by mocked tests; no real wallet has signed a real Testnet
+   purchase yet. Do not claim otherwise.
+6. **Varial/Freighter exposes no `setNetwork` API.** Testnet switching is manual in the extension;
+   OrbitGuard verifies the network at connect time and again immediately before each signature.
+7. **Demo video** still to be recorded.
 
 ## Next Actions
-1. Record a live agentic run with a fresh low-budget mission and rotate any temporarily used
-   inference key.
-2. Record the demo video.
-3. Generate Drizzle push/test DDL from the schema to remove duplicated DDL.
+1. Record a live agentic run (demo wallet) with a fresh low-budget mission and rotate any temporarily
+   used inference key.
+2. Live-test the personal-wallet signing flow with a funded Testnet wallet and record the evidence.
+3. Record the demo video.
+4. Generate Drizzle push/test DDL from the schema to remove duplicated DDL.
 
 ## Evidence of Hackathon Work
 All code written during the hackathon period. Commit history shows progressive implementation.

@@ -106,18 +106,24 @@ export function ActivityPage() {
       
       {/* Filters */}
       <div className="panel p-4 space-y-4">
-        <div className="flex flex-wrap gap-4">
-          <div className="flex-1 min-w-[200px]">
+        <div className="flex flex-wrap gap-3 sm:gap-4">
+          <div className="flex-1 min-w-0 basis-full sm:basis-48">
             <input
               type="text"
               placeholder="Search..."
               className="input"
               value={filters.search}
               onChange={(e) => handleFilterChange('search', e.target.value)}
+              aria-label="Search activity"
             />
           </div>
-          <div className="flex gap-2">
-            <select className="input w-[180px]" value={filters.status} onChange={(e) => handleFilterChange('status', e.target.value)}>
+          <div className="flex flex-wrap gap-2 flex-1 min-w-0 basis-full sm:basis-auto">
+            <select
+              className="input flex-1 sm:flex-none sm:w-[180px] min-w-0"
+              value={filters.status}
+              onChange={(e) => handleFilterChange('status', e.target.value)}
+              aria-label="Filter by status"
+            >
               <option value="">All Status</option>
               <option value="SUCCESS">Success</option>
               <option value="DENIED">Denied</option>
@@ -128,15 +134,28 @@ export function ActivityPage() {
             </select>
             <input
               type="text"
-              className="input w-[180px]"
+              className="input flex-1 sm:flex-none sm:w-[180px] min-w-0"
               placeholder="Filter by service…"
               value={filters.service}
               onChange={(e) => handleFilterChange('service', e.target.value)}
+              aria-label="Filter by service"
             />
           </div>
-          <div className="flex gap-2">
-            <input type="date" className="input w-[160px]" value={filters.fromDate} onChange={(e) => handleFilterChange('fromDate', e.target.value)} />
-            <input type="date" className="input w-[160px]" value={filters.toDate} onChange={(e) => handleFilterChange('toDate', e.target.value)} />
+          <div className="flex flex-wrap gap-2 flex-1 min-w-0 basis-full sm:basis-auto">
+            <input
+              type="date"
+              className="input flex-1 sm:flex-none sm:w-[160px] min-w-0"
+              value={filters.fromDate}
+              onChange={(e) => handleFilterChange('fromDate', e.target.value)}
+              aria-label="From date"
+            />
+            <input
+              type="date"
+              className="input flex-1 sm:flex-none sm:w-[160px] min-w-0"
+              value={filters.toDate}
+              onChange={(e) => handleFilterChange('toDate', e.target.value)}
+              aria-label="To date"
+            />
           </div>
         </div>
       </div>

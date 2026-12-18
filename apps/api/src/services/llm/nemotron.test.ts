@@ -56,7 +56,9 @@ describe('Nemotron agent loop', () => {
         reasoning_content: 'secret_reasoning_must_never_be_persisted',
       }),
       completion(toolCall('purchase_service', { serviceKey: 'weather', parameters: { city: 'Lagos' } }, 'call-buy')),
-      finalCompletion('Final report: weather was purchased; air quality was unavailable.'),
+      finalCompletion(
+        '# Lagos weather\n\nThe weather service was purchased and returned current conditions for Lagos. Air quality was not available within the remaining budget, so no verified air-quality reading is provided.'
+      ),
     ];
     const complete = vi.fn(async (_messages: unknown[]) => responses.shift()!);
     const client = { complete } as unknown as NemotronClient;
@@ -88,7 +90,9 @@ describe('Nemotron agent loop', () => {
   it('rejects invalid tool args before calling the backend executor', async () => {
     const responses = [
       completion(toolCall('purchase_service', { serviceKey: 'weather', parameters: { city: 42 } })),
-      finalCompletion('Final report: the tool call was rejected; no purchase was made.'),
+      finalCompletion(
+        'The purchase call was rejected because its arguments did not match the required format. No purchase was made and no data was obtained, so no weather information is reported.'
+      ),
     ];
     const complete = vi.fn(async (_messages: unknown[]) => responses.shift()!);
     const client = { complete } as unknown as NemotronClient;
@@ -100,6 +104,45 @@ describe('Nemotron agent loop', () => {
     const toolResult = result.activityTrace.find((e) => e.type === 'tool_result');
     expect((toolResult?.data.result as { error?: string })?.error).toBe('INVALID_TOOL_ARGUMENTS');
     expect(result.success).toBe(true);
+  });
+
+  it('emits no blank model reasoning events and carries the model rationale on tool calls', async () => {
+    const responses = [
+      completion({
+        role: 'assistant',
+        content: 'I will look for weather services relevant to Lagos.',
+        tool_calls: [
+          {
+            id: 'call-1',
+            type: 'function' as const,
+            function: {
+              name: 'discover_available_services',
+              arguments: JSON.stringify({ query: 'weather Lagos' }),
+            },
+          },
+        ],
+      }),
+      finalCompletion(
+        'Discovery found a weather service. I purchased it and used the returned payload to answer the mission; nothing else was obtainable within the budget.'
+      ),
+    ];
+    const complete = vi.fn(async (_messages: unknown[]) => responses.shift()!);
+    const client = { complete } as unknown as NemotronClient;
+    const executor = vi.fn(async () => ({ count: 0, services: [] }));
+
+    const result = await executeAgentLoop(client, context, executor, { maxTurns: 5 });
+
+    expect(result.success).toBe(true);
+    const reasoning = result.activityTrace.filter((e) => e.type === 'model_reasoning');
+    for (const event of reasoning) {
+      const summary = (event.data as { summary?: string }).summary;
+      expect(summary).toBeTruthy();
+      expect(summary!.trim().length).toBeGreaterThan(0);
+    }
+    const toolCall = result.activityTrace.find((e) => e.type === 'tool_call');
+    expect((toolCall?.data as { rationale?: string }).rationale).toContain(
+      'weather services relevant to Lagos'
+    );
   });
 
   it('surfaces provider failures with no deterministic fallback', async () => {

@@ -33,7 +33,7 @@ export default {
         'tabular': ['0.875rem', { lineHeight: '1.5', fontVariantNumeric: 'tabular' }],
       },
       spacing: {
-        'sidebar': '224px',
+        'sidebar': '248px',
         'header': '64px',
       },
       borderRadius: {

@@ -6,7 +6,8 @@ import type { MissionStatus } from '@orbitguard/shared';
 import { formatUSDC, formatRelativeTime } from '@orbitguard/shared';
 
 const statusConfig: Record<MissionStatus, { label: string; color: string; icon: React.ReactNode }> = {
-  DRAFT: { label: 'Draft', color: 'badge-neutral', icon: <Clock className="w-3 h-3" /> },
+  // Drafts are visually distinct: they are editable and not yet authorized.
+  DRAFT: { label: 'Draft · editable', color: 'badge-info', icon: <Clock className="w-3 h-3" /> },
   APPROVED: { label: 'Approved', color: 'badge-success', icon: <CheckCircle className="w-3 h-3" /> },
   RUNNING: { label: 'Running', color: 'badge-info', icon: <Loader2 className="w-3 h-3 animate-spin" /> },
   COMPLETED: { label: 'Completed', color: 'badge-success', icon: <CheckCircle className="w-3 h-3" /> },
@@ -113,7 +114,7 @@ export function MissionControl() {
             </div>
             <div>
               <p className="text-text-secondary text-sm">Active Missions</p>
-              <p className="tabular-nums text-xl font-semibold text-text">{summary?.activeMissions || 0}</p>
+              <p className="tabular-nums text-xl font-semibold text-text">{summary?.activeMissions ?? 0}</p>
             </div>
           </div>
         </div>
@@ -124,8 +125,8 @@ export function MissionControl() {
               <TrendingUp className="w-5 h-5 text-warning" />
             </div>
             <div>
-              <p className="text-text-secondary text-sm">Testnet Spend This Week</p>
-              <p className="tabular-nums text-xl font-semibold text-text">{summary?.testnetSpendThisWeek || '0.00'}</p>
+              <p className="text-text-secondary text-sm">Total Missions</p>
+              <p className="tabular-nums text-xl font-semibold text-text">{summary?.totalMissions ?? 0}</p>
             </div>
           </div>
         </div>
@@ -201,9 +202,20 @@ export function MissionControl() {
                         {formatRelativeTime(mission.createdAt)}
                       </td>
                       <td>
-                        <Link to={`/missions/${mission.id}`} className="btn-ghost text-sm">
-                          Open
-                        </Link>
+                        <div className="flex items-center gap-1">
+                          {mission.status === 'DRAFT' && (
+                            <Link
+                              to={`/missions/new?draft=${mission.id}`}
+                              className="btn-ghost text-sm text-accent"
+                              title="Edit this draft"
+                            >
+                              Edit
+                            </Link>
+                          )}
+                          <Link to={`/missions/${mission.id}`} className="btn-ghost text-sm">
+                            Open
+                          </Link>
+                        </div>
                       </td>
                     </tr>
                   );

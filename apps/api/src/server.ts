@@ -15,6 +15,7 @@ import { healthRoutes } from './routes/health';
 import { servicesRoutes } from './routes/services';
 import { missionsRoutes } from './routes/missions';
 import { activityRoutes } from './routes/activity';
+import { walletRoutes } from './routes/wallet';
 import { checkConnection } from './db';
 
 const app = Fastify({
@@ -117,6 +118,7 @@ async function registerPlugins() {
   await app.register(servicesRoutes);
   await app.register(missionsRoutes);
   await app.register(activityRoutes);
+  await app.register(walletRoutes);
 }
 
 // Global error handler

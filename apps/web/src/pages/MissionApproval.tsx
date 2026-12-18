@@ -15,7 +15,7 @@ import type { MissionStatus } from '@orbitguard/shared';
 import { formatUSDC } from '@orbitguard/shared';
 
 const statusConfig: Record<MissionStatus, { label: string; color: string }> = {
-  DRAFT: { label: 'Draft', color: 'badge-neutral' },
+  DRAFT: { label: 'Draft · editable', color: 'badge-info' },
   APPROVED: { label: 'Approved', color: 'badge-success' },
   RUNNING: { label: 'Running', color: 'badge-info' },
   COMPLETED: { label: 'Completed', color: 'badge-success' },
@@ -112,10 +112,11 @@ export function MissionApproval() {
         <span className={`badge ${config.color} self-end`}>{config.label}</span>
       </div>
 
-      {/* Task */}
+      {/* Task — exactly the text the user submitted; internal agent instructions
+          are never appended, merged, or displayed here. */}
       <div className="panel p-5">
-        <h3 className="font-medium text-text mb-3">Mission Prompt</h3>
-        <p className="text-text-secondary whitespace-pre-wrap">{mission.goal}</p>
+        <h3 className="font-medium text-text mb-3">Your mission (as you wrote it)</h3>
+        <p className="text-text-secondary whitespace-pre-wrap break-words">{mission.goal}</p>
       </div>
 
       {/* Budget */}
@@ -140,70 +141,77 @@ export function MissionApproval() {
           </div>
         </div>
         <p className="text-sm text-text-secondary">
-          OrbitGuard enforces this budget at payment time. The AI agent's purchase requests are validated
-          against their actual x402 payment requirements. Any purchase exceeding the remaining budget is
-          rejected <span className="font-medium">before the Stellar signer is invoked</span>. Every denial is
-          written to the audit ledger.
+          This total budget is your spending control. Nothing is purchased until you approve, and every
+          purchase is checked against what remains before any payment is signed. Every decision — allowed
+          or blocked — is written to an audit ledger you can inspect.
         </p>
       </div>
 
-      {/* What approval grants */}
+      {/* What approval grants — plain language, outcome-focused */}
       <div className="panel p-5 space-y-3">
-        <h3 className="font-medium text-text mb-1">What approval grants</h3>
-        <div className="flex items-center gap-3 p-3 bg-surface-raised rounded-control">
-          <Shield className="w-5 h-5 text-accent" />
+        <h3 className="font-medium text-text mb-1">Your spending protection</h3>
+        <div className="flex items-start gap-3 p-3 bg-surface-raised rounded-control">
+          <Shield className="w-5 h-5 text-accent mt-0.5 shrink-0" aria-hidden="true" />
           <p className="text-sm text-text-secondary">
-            Pre-signing policy enforcement: every x402 challenge is checked against this mission's
-            budget, network (stellar:testnet), asset (Testnet USDC), scheme (exact), and approved recipients
-            before the signer runs.
+            Approving this mission lets Nemotron obtain information from available marketplace services
+            using your authorized budget. Before each purchase, OrbitGuard checks the seller&apos;s actual
+            charge and verifies that the payment is allowed. Purchases that exceed your remaining budget
+            or fail security checks are blocked before payment signing.
           </p>
         </div>
-        <div className="flex items-center gap-3 p-3 bg-surface-raised rounded-control">
-          <UserCheck className="w-5 h-5 text-info" />
+        <div className="flex items-start gap-3 p-3 bg-surface-raised rounded-control">
+          <UserCheck className="w-5 h-5 text-info mt-0.5 shrink-0" aria-hidden="true" />
           <p className="text-sm text-text-secondary">
-            The AI agent will discover services from the live Rail402 Testnet Bazaar at runtime
-            and choose which to purchase based on your mission prompt.
+            Nemotron will discover services from the live Rail402 Testnet marketplace at runtime and
+            choose which to purchase based on your mission. You approve the budget — not a fixed shopping
+            list.
           </p>
         </div>
-        <div className="flex items-center gap-3 p-3 bg-surface-raised rounded-control">
-          <Clock className="w-5 h-5 text-warning" />
+        <div className="flex items-start gap-3 p-3 bg-surface-raised rounded-control">
+          <Clock className="w-5 h-5 text-warning mt-0.5 shrink-0" aria-hidden="true" />
           <p className="text-sm text-text-secondary">
             Expires {new Date(mission.expiresAt).toLocaleString()}
           </p>
         </div>
-        <div className="flex items-center gap-3 p-3 bg-surface-raised rounded-control">
-          <Layers className="w-5 h-5 text-success" />
+        <div className="flex items-start gap-3 p-3 bg-surface-raised rounded-control">
+          <Layers className="w-5 h-5 text-success mt-0.5 shrink-0" aria-hidden="true" />
           <p className="text-sm text-text-secondary">
-            Stellar Testnet only · Circle Testnet USDC · exact scheme · no mainnet, no retries after
-            uncertain settlement
+            Payments use Stellar Testnet and Testnet USDC only. OrbitGuard never sends payments on
+            Mainnet. If a payment&apos;s final status cannot be confirmed, it will not automatically try
+            to pay again.
           </p>
         </div>
       </div>
 
       {/* Actions */}
-      <div className="flex gap-3">
+      <div className="flex flex-wrap gap-3">
         <Link to="/missions" className="btn-secondary flex-1">
           <ArrowLeft className="w-4 h-4" />
           Back to missions
         </Link>
         {mission.status === 'DRAFT' ? (
-          <button
-            onClick={handleApprove}
-            disabled={approving}
-            className="btn-primary flex-1"
-          >
-            {approving ? (
-              <>
-                <Loader2 className="w-4 h-4 animate-spin" />
-                Approving...
-              </>
-            ) : (
-              <>
-                <CheckCircle className="w-4 h-4" />
-                Approve mission
-              </>
-            )}
-          </button>
+          <>
+            <Link to={`/missions/new?draft=${id}`} className="btn-secondary">
+              Edit draft
+            </Link>
+            <button
+              onClick={handleApprove}
+              disabled={approving}
+              className="btn-primary flex-1"
+            >
+              {approving ? (
+                <>
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                  Approving...
+                </>
+              ) : (
+                <>
+                  <CheckCircle className="w-4 h-4" />
+                  Approve mission
+                </>
+              )}
+            </button>
+          </>
         ) : (
           <Link to={`/missions/${id}`} className="btn-primary flex-1">
             View mission

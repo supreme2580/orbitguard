@@ -39,6 +39,43 @@ returns a cited report with an auditable payment trail.
 - Do not add a model-supplied `payTo`, URL, network, asset, facilitator, or price. Unknown fields,
   unknown tools, and non-string parameters fail as `INVALID_TOOL_ARGUMENTS` before executor invocation.
 
+## Product & Reporting Rules (Pass 2)
+- **Prompt isolation:** the user's mission text is stored and displayed verbatim. Internal agent
+  instructions, tool descriptions, and policy text live only in the backend system prompt — never
+  append or merge them into the user-visible prompt.
+- **NVIDIA key UX:** OrbitGuard's configured key is the zero-interaction default. A personal key is a
+  secondary expandable option with Validate connection and a clear return-to-default. Never display
+  "NVIDIA API — not OpenAI". Show the model as "Nemotron 3 Ultra 550B A55B".
+- **Report architecture:** the report body is Nemotron's Markdown answer to the original prompt. The
+  backend appends authoritative `## Sources & Payment Receipts` (amounts, statuses, hashes, explorer
+  links) from the ledger. The model never supplies transaction hashes. Markdown is text end-to-end:
+  never pass report Markdown through `JSON.parse`; the `.md` download is raw UTF-8 text and the JSON
+  download is a structured envelope. Keep the `#`-leading-Markdown regression tests green.
+- **Outcome registry:** every new outcome code must be registered in
+  `apps/api/src/services/outcomes/` with a plain-language explanation, model guidance, safe next
+  action, and facts (purchaseCompleted/fundsReserved/signingOccurred/transactionExists). Unknown codes
+  must classify safely — never invent a reason. Raw codes stay in audit records/technical views.
+- **Purchased data:** settled attempts persist the actual returned payload (size-capped, explicit
+  truncation envelope). Display it readably with the raw response available. Denied/failed/uncertain
+  attempts must never display a payload.
+- **Agent activity:** never emit or render blank "model reasoning" events. Tool calls render as
+  readable cards from validated args plus the model's stated rationale — never invent a friendlier
+  representation that differs from what executed. Keep smart auto-scroll (never fight an upward
+  scroll; provide "Jump to latest").
+- **Drafts:** drafts are openable/editable via `/missions/new?draft=<id>`; saving PATCHes the same
+  mission ID. Never create a duplicate mission when editing a draft. Never persist NVIDIA keys with
+  drafts.
+- **Personal wallet:** connect via `@stellar/varial-sdk` behind `apps/web/src/lib/walletProvider.ts`
+  (test hook: `window.__orbitguardWalletProvider`). Only public key + network reach the server. The
+  wallet API has no automatic network switch: verify Testnet at connect and immediately before every
+  signature. Personal-wallet signing must stay behind the policy gate: authorization + reservation
+  first, then the session-scoped signing bridge (`apps/api/src/services/wallet/`), SDK signature
+  verification, and re-simulation before submission. Reject/timeout → nothing signed, reservation
+  released, no automatic retry. Do not claim personal-wallet payments were live-tested unless they
+  were.
+- **Responsive:** no page may overflow horizontally at 320px; the sidebar keeps the brand + TESTNET
+  badge fully visible; the mobile drawer closes on Escape/overlay/nav-selection with focus management.
+
 ## Design Thesis
 **OrbitGuard should feel like a precision operations console for controlling autonomous purchasing: calm, tactile, technical, trustworthy, minimal, and quietly confident.**
 
@@ -84,6 +121,8 @@ If policy fails, `PolicyDeniedError` is thrown and the signer is **never called*
 - `LLM_API_KEY`, when configured as a server default, is also server-side only
 - A user-supplied NVIDIA key stays in tab-scoped `sessionStorage`; it is excluded from mission
   creation, never returned by an API, and redacted if an upstream error quotes it
+- A connected personal wallet contributes only its PUBLIC key and network to the server session;
+  private keys never leave the wallet extension, and no signing request may carry secret material
 - Never log, print, persist raw `reasoning_content`, or include secret material in error responses
 
 ## Required Test Commands

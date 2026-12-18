@@ -29,7 +29,27 @@ import {
 } from '../services/policy';
 import { executeAiMission } from '../services/agent';
 import { checkTestnetSetup } from '../services/stellar';
-import { getReportByMission, exportReportToMarkdown, exportReportToJSON } from '../services/reports';
+import { getReportEnvelopeByMission } from '../services/reports';
+import { describeOutcome } from '../services/outcomes';
+
+/** Parse a stored response payload, preserving the truncation envelope. */
+function parseStoredPayload(stored: string | null): unknown {
+  if (stored === null || stored === undefined || stored === '') return null;
+  try {
+    const parsed = JSON.parse(stored);
+    if (
+      parsed &&
+      typeof parsed === 'object' &&
+      (parsed as { __truncated?: boolean }).__truncated === true
+    ) {
+      return parsed;
+    }
+    return parsed;
+  } catch {
+    // Not JSON: expose the raw text truthfully rather than dropping it.
+    return { __raw: stored };
+  }
+}
 
 // Backend-owned execution limits. The owner only sets the total budget; these
 // values are not exposed to the model or used as user-facing configuration.
@@ -112,6 +132,12 @@ export async function missionsRoutes(app: FastifyInstance) {
     }
 
     const data = parsed.data;
+
+    // Optional payment-wallet binding. Defaults to the OrbitGuard demo wallet;
+    // 'personal' is re-validated against the session at run time.
+    const rawPaymentWallet = (request.body as { paymentWallet?: unknown }).paymentWallet;
+    const paymentWallet: 'demo' | 'personal' = rawPaymentWallet === 'personal' ? 'personal' : 'demo';
+
     const budgetValidation = validateBudgetInputs({ totalBudgetUsdc: data.totalBudgetUsdc });
     if (!budgetValidation.valid) {
       return reply.code(400).send({
@@ -147,6 +173,7 @@ export async function missionsRoutes(app: FastifyInstance) {
         expiresAt,
         createdAt: nowISO(),
         policyVersion: 1,
+        paymentWallet,
       });
     });
 
@@ -188,6 +215,12 @@ export async function missionsRoutes(app: FastifyInstance) {
       paymentAttempts: mission.paymentAttempts.map((p) => ({
         ...p,
         amountUsdc: formatUSDC(p.amountUnits),
+        // Actual data returned by the paid service (SETTLED attempts only).
+        responsePayload: parseStoredPayload(p.responsePayload),
+        // Plain-language interpretation of denials for the UI.
+        denialExplanation: p.denialCode
+          ? describeOutcome(p.denialCode).explanation
+          : null,
       })),
     };
   });
@@ -278,7 +311,10 @@ export async function missionsRoutes(app: FastifyInstance) {
 
   app.post('/api/missions/:id/run', async (request, reply) => {
     const { id } = request.params as { id: string };
-    const body = (request.body ?? {}) as { userLlmApiKey?: string };
+    const body = (request.body ?? {}) as {
+      userLlmApiKey?: string;
+      paymentWallet?: 'demo' | 'personal';
+    };
 
     const ip = request.ip || 'unknown';
     const rateLimit = await missionExecutionLimiter(ip);
@@ -286,6 +322,29 @@ export async function missionsRoutes(app: FastifyInstance) {
       return reply.code(429).send({
         error: { code: 'RATE_LIMITED', message: 'Too many mission execution attempts', recoverable: true },
       });
+    }
+
+    // Resolve the payment wallet. 'personal' requires a wallet connected to
+    // THIS server session on Testnet; the connection is never shared across
+    // sessions and no private key material is involved.
+    const paymentWallet: 'demo' | 'personal' =
+      body.paymentWallet === 'personal' ? 'personal' : 'demo';
+    let walletSessionId: string | undefined;
+    let walletAddress: string | undefined;
+    if (paymentWallet === 'personal') {
+      const connection = request.session.personalWallet;
+      if (!connection) {
+        return reply.code(400).send({
+          error: {
+            code: 'WALLET_NOT_CONNECTED',
+            message:
+              'Connect your Stellar wallet on Stellar Testnet before running this mission with personal-wallet funding.',
+            recoverable: true,
+          },
+        });
+      }
+      walletSessionId = request.session.sessionId;
+      walletAddress = connection.publicKey;
     }
 
     const claim = await tryStartMission(id);
@@ -316,7 +375,11 @@ export async function missionsRoutes(app: FastifyInstance) {
 
     // Always the Nemotron path. If the key/model/provider fails, the error is
     // returned and the mission is marked FAILED — never silently downgraded.
-    const result = await executeAiMission(id, body.userLlmApiKey);
+    const result = await executeAiMission(id, body.userLlmApiKey, {
+      paymentWallet,
+      walletSessionId,
+      walletAddress,
+    });
     const mission = await db.query.missions.findFirst({ where: eq(schema.missions.id, id) });
 
     return {
@@ -372,22 +435,29 @@ export async function missionsRoutes(app: FastifyInstance) {
   app.get('/api/missions/:id/report', async (request, reply) => {
     const { id } = request.params as { id: string };
     const { format } = request.query as { format?: 'markdown' | 'json' };
-    const report = await getReportByMission(id);
 
-    if (!report) {
+    // Markdown is TEXT, never JSON. The default response is a clearly defined
+    // envelope: { format: 'markdown', content: <markdown string>, reportMetadata }.
+    const envelope = await getReportEnvelopeByMission(id);
+    if (!envelope) {
       return reply.code(404).send({ error: { code: 'NOT_FOUND', message: 'Report not found', recoverable: false } });
     }
+
     if (format === 'markdown') {
-      reply.header('Content-Type', 'text/markdown');
+      // Raw .md download: UTF-8 text, correct MIME type, no JSON wrapping.
+      reply.header('Content-Type', 'text/markdown; charset=utf-8');
       reply.header('Content-Disposition', `attachment; filename="orbitguard-report-${id}.md"`);
-      return exportReportToMarkdown(report);
+      reply.header('Cache-Control', 'no-store');
+      return reply.send(envelope.content);
     }
     if (format === 'json') {
-      reply.header('Content-Type', 'application/json');
+      // Structured JSON export envelope (distinct from the Markdown download).
+      reply.header('Content-Type', 'application/json; charset=utf-8');
       reply.header('Content-Disposition', `attachment; filename="orbitguard-report-${id}.json"`);
-      return exportReportToJSON(report);
+      reply.header('Cache-Control', 'no-store');
+      return reply.send(envelope);
     }
-    return report;
+    return envelope;
   });
 
   app.get('/api/missions/:id/activity', async (request, reply) => {

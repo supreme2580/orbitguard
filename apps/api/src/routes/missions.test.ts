@@ -1,5 +1,6 @@
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
 import Fastify, { type FastifyInstance } from 'fastify';
+import { eq } from 'drizzle-orm';
 import { config } from '../config';
 
 // The agent is mocked here: route tests verify the lifecycle and the atomic
@@ -8,6 +9,8 @@ const runMission = vi.hoisted(() => vi.fn());
 vi.mock('../services/agent', () => ({ executeAiMission: runMission }));
 
 import { missionsRoutes } from './missions';
+import { db, generateId, nowISO } from '../db';
+import * as schema from '../db/schema';
 
 function createPayload(overrides: Record<string, unknown> = {}) {
   return {
@@ -44,6 +47,10 @@ describe('Agentic mission routes', () => {
     app = Fastify();
     await app.register(import('@fastify/cors'));
     await app.register(import('@fastify/cookie'), { secret: config.sessionSecret });
+    await app.register(import('@fastify/session'), {
+      secret: config.sessionSecret,
+      saveUninitialized: false,
+    });
     await app.register(missionsRoutes);
     await app.ready();
   });
@@ -149,5 +156,125 @@ describe('Agentic mission routes', () => {
     const body = JSON.parse(response.body);
     expect(body.success).toBe(false);
     expect(body.error).toContain('HTTP 401');
+  });
+
+  it('rejects personal-wallet runs when no wallet is connected to the session', async () => {
+    const id = await createMission(app);
+    await app.inject({ method: 'POST', url: `/api/missions/${id}/approve`, payload: {} });
+
+    const response = await app.inject({
+      method: 'POST',
+      url: `/api/missions/${id}/run`,
+      payload: { paymentWallet: 'personal' },
+    });
+    expect(response.statusCode).toBe(400);
+    expect(JSON.parse(response.body).error.code).toBe('WALLET_NOT_CONNECTED');
+    expect(runMission).not.toHaveBeenCalled();
+  });
+
+  it('returns a Markdown report envelope and a raw .md download without JSON parsing', async () => {
+    const id = await createMission(app);
+    await app.inject({ method: 'POST', url: `/api/missions/${id}/approve`, payload: {} });
+
+    // Seed a report whose body is Markdown text beginning with '#'.
+    const reportId = generateId();
+    const markdown = '# Lagos Report\n\n## Findings\n\nSunny, 21°C.\n';
+    await db.insert(schema.reports).values({
+      id: reportId,
+      missionId: id,
+      title: 'Lagos Report',
+      summary: 'test',
+      bodyMarkdown: markdown,
+      sources: JSON.stringify([]),
+      agentMode: 'ai_assisted',
+      createdAt: nowISO(),
+    });
+    await db
+      .update(schema.missions)
+      .set({ reportId })
+      .where(eq(schema.missions.id, id));
+
+    // Default: structured envelope; content stays a plain string.
+    const envelopeResponse = await app.inject({ method: 'GET', url: `/api/missions/${id}/report` });
+    expect(envelopeResponse.statusCode).toBe(200);
+    const envelope = JSON.parse(envelopeResponse.body);
+    expect(envelope.format).toBe('markdown');
+    expect(envelope.content).toBe(markdown);
+    expect(envelope.reportMetadata).toBeDefined();
+    expect(() => JSON.parse(envelope.content)).toThrow(); // it is text, not JSON
+
+    // ?format=markdown: raw UTF-8 text download, correct MIME type.
+    const mdResponse = await app.inject({
+      method: 'GET',
+      url: `/api/missions/${id}/report?format=markdown`,
+    });
+    expect(mdResponse.statusCode).toBe(200);
+    expect(mdResponse.headers['content-type']).toContain('text/markdown');
+    expect(mdResponse.headers['content-disposition']).toContain('.md');
+    expect(mdResponse.body).toBe(markdown);
+
+    // ?format=json: structured JSON export envelope.
+    const jsonResponse = await app.inject({
+      method: 'GET',
+      url: `/api/missions/${id}/report?format=json`,
+    });
+    expect(jsonResponse.statusCode).toBe(200);
+    expect(jsonResponse.headers['content-type']).toContain('application/json');
+    const jsonBody = JSON.parse(jsonResponse.body);
+    expect(jsonBody.format).toBe('markdown');
+    expect(jsonBody.content).toBe(markdown);
+  });
+
+  it('exposes actual purchased payloads and plain-language denials on the mission detail', async () => {
+    const id = await createMission(app);
+
+    await db.insert(schema.paymentAttempts).values({
+      id: generateId(),
+      missionId: id,
+      requestId: generateId(),
+      providerOrigin: 'https://demo.rail402.dev',
+      serviceKey: 'weather',
+      httpMethod: 'GET',
+      route: '/weather?city=Lagos',
+      resourceUrl: 'https://demo.rail402.dev/weather?city=Lagos',
+      amountUnits: 10000,
+      assetContract: 'CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA',
+      network: 'stellar:testnet',
+      scheme: 'exact',
+      payToPublicAddress: 'GBSVTVRQ4AEFRNGH2MIOOWZSAVLZKOKNKI4UAGSMBZSNRP4I3FL3ELYP',
+      status: 'SETTLED',
+      transactionHash: 'a'.repeat(64),
+      chainVerified: true,
+      responsePayload: JSON.stringify({ location: 'Lagos', temperature: 21, conditions: 'Sunny' }),
+      createdAt: nowISO(),
+      updatedAt: nowISO(),
+    });
+    await db.insert(schema.paymentAttempts).values({
+      id: generateId(),
+      missionId: id,
+      requestId: generateId(),
+      providerOrigin: 'https://demo.rail402.dev',
+      serviceKey: 'air_quality',
+      httpMethod: 'GET',
+      route: '/air-quality',
+      resourceUrl: 'https://demo.rail402.dev/air-quality',
+      amountUnits: 10000,
+      assetContract: 'CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA',
+      network: 'stellar:testnet',
+      scheme: 'exact',
+      payToPublicAddress: 'GBSVTVRQ4AEFRNGH2MIOOWZSAVLZKOKNKI4UAGSMBZSNRP4I3FL3ELYP',
+      status: 'DENIED',
+      denialCode: 'MISSION_BUDGET_EXHAUSTED',
+      createdAt: nowISO(),
+      updatedAt: nowISO(),
+    });
+
+    const detail = await app.inject({ method: 'GET', url: `/api/missions/${id}` });
+    const body = JSON.parse(detail.body);
+    const settled = body.paymentAttempts.find((p: any) => p.status === 'SETTLED');
+    const denied = body.paymentAttempts.find((p: any) => p.status === 'DENIED');
+    expect(settled.responsePayload).toEqual({ location: 'Lagos', temperature: 21, conditions: 'Sunny' });
+    expect(denied.responsePayload).toBeNull();
+    expect(denied.denialExplanation).toContain('remaining mission budget was insufficient');
   });
 });

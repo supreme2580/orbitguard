@@ -27,7 +27,9 @@ CREATE TABLE IF NOT EXISTS missions (
   started_at TEXT,
   completed_at TEXT,
   policy_version INTEGER NOT NULL DEFAULT 1,
-  report_id TEXT
+  report_id TEXT,
+  payment_wallet TEXT NOT NULL DEFAULT 'demo',
+  payment_wallet_address TEXT
 );
 
 -- Mission Services
@@ -94,6 +96,7 @@ CREATE TABLE IF NOT EXISTS payment_attempts (
   chain_verified INTEGER,
   chain_ledger INTEGER,
   provider_response_digest TEXT,
+  response_payload TEXT,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
