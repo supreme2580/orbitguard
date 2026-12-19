@@ -306,7 +306,14 @@ export class NemotronClient {
 // Tool Definitions for the AI Procurement Agent
 // ============================================================================
 
-/** Minimal service metadata returned to the model for discovery. */
+/**
+ * Minimal service metadata returned to the model for discovery.
+ *
+ * FINANCIAL SEPARATION: the model never receives raw atomic/base-unit amounts.
+ * Listed prices are backend-converted to human-readable USDC strings solely so
+ * the model can make reasonable purchase decisions. All authoritative financial
+ * figures live in backend records; the model must not restate them.
+ */
 export interface ModelServiceInfo {
   serviceKey: string;
   resourceUrl: string;
@@ -314,7 +321,8 @@ export interface ModelServiceInfo {
   method: string;
   toolName?: string;
   description: string;
-  priceUnits: number;
+  /** Human-readable listed price (e.g. "0.001"), converted by the backend. */
+  listedPriceUsdc?: string;
   trust: 'settled' | 'origin_verified' | 'domain_verified';
   inputExample?: Record<string, unknown>;
 }
@@ -326,6 +334,12 @@ export interface DiscoverServicesResult {
   outcome?: { code: string; explanation: string; nextAction?: string };
 }
 
+/**
+ * Model-facing inspection result. Payment plumbing (payTo, asset, network,
+ * scheme) is deliberately NOT exposed: the model never chooses or needs
+ * payment destinations, and raw payment metadata stays in backend records.
+ * Listed price is backend-converted to human-readable USDC.
+ */
 export interface InspectServiceResult {
   serviceKey: string;
   resourceUrl: string;
@@ -333,17 +347,46 @@ export interface InspectServiceResult {
   method: string;
   toolName?: string;
   description: string;
-  priceUnits: number;
+  /** Human-readable listed price (e.g. "0.001"), converted by the backend. */
+  listedPriceUsdc?: string;
   trust: 'settled' | 'origin_verified' | 'domain_verified';
   inputExample?: Record<string, unknown>;
-  payTo: string;
-  asset: string;
-  network: string;
-  scheme: string;
   /** Present when inspection failed; plain-language outcome for the model. */
   outcome?: { code: string; explanation: string; nextAction?: string };
 }
 
+/**
+ * Model-facing purchase outcome — sanitized for research, never accounting.
+ *
+ * The backend owns ALL financial representation: atomic amounts, transaction
+ * hashes, settlement ledger numbers, receipts, and budget totals stay in
+ * backend records (payment_attempts, activity events, report receipts). The
+ * model receives only the research outcome: did the data arrive, what is in
+ * it, and — when it did not — a plain-language reason and safe next action.
+ */
+export interface ModelPurchaseResult {
+  outcome: 'purchased' | 'denied' | 'service_failed' | 'settlement_uncertain';
+  serviceKey: string;
+  resourceType?: 'http' | 'mcp';
+  /** The exact call parameters the model itself supplied (echoed for coverage checks). */
+  requestParameters?: Record<string, string>;
+  /** True only when the purchased data was actually retrieved. */
+  dataRetrieved: boolean;
+  /** The actual service payload — present only when dataRetrieved is true. */
+  payload?: unknown;
+  /** Plain-language reason (outcome registry), for denied/failed/uncertain. */
+  reason?: string;
+  /** True when the requested information was NOT obtained. */
+  informationNotObtained?: boolean;
+  /** Safe next action suggested by the outcome registry, when one exists. */
+  nextAction?: string;
+}
+
+/**
+ * INTERNAL purchase result (backend records + activity events only).
+ * This shape is never serialized into a model tool message — use
+ * `toModelFacingPurchaseResult()` in the agent service to sanitize it first.
+ */
 export interface PurchaseServiceResult {
   success: boolean;
   paymentAttemptId: string;
@@ -357,6 +400,7 @@ export interface PurchaseServiceResult {
   transactionHash?: string;
   chainVerified?: boolean;
   amountUnits?: number;
+  resourceType?: 'http' | 'mcp';
   responseData?: unknown;
   error?: string;
 }
@@ -453,36 +497,49 @@ export type AgentToolName = keyof typeof TOOL_ARG_SCHEMAS;
 export const AGENT_SYSTEM_PROMPT = `You are an autonomous procurement agent for OrbitGuard. Your job is to fulfill the user's mission by purchasing relevant data from the Rail402 marketplace using the tools provided, then answer the user's original request using what you actually obtained.
 
 You operate within strict spending constraints:
-- The authorized total budget is the only spending control you see. OrbitGuard's policy engine enforces it on every purchase, along with approved recipients, network (stellar:testnet only), asset (Testnet USDC), scheme (exact), and seller trust level.
-- The seller's live x402 payment challenge is the authoritative amount — not the listed price.
-- You cannot approve your own payments, override budget limits, or choose payment destinations. Never supply a URL, payTo, network, asset, facilitator, scheme, or price; OrbitGuard resolves all of those from backend discovery and the live x402 challenge.
+- OrbitGuard's policy engine authorizes every purchase. You cannot approve payments, override limits, or choose payment destinations. Never supply a URL, payTo, network, asset, facilitator, scheme, or price.
+- You may see a human-readable budget context to help you decide what to attempt. It is for decisions only.
+
+FINANCIAL SEPARATION (strict — the backend exclusively owns all financial accounting):
+- Never state, calculate, or infer any of the following in your answer: total or remaining budget, spending, reserved amounts, atomic/base payment units, USDC conversions, prices or purchase totals, transaction hashes, ledger numbers, settlement details, or receipt summaries.
+- Never add "Budget Used", spending figures, payment receipts, or transaction sections to your answer. The backend automatically appends authoritative "Sources & Payment Receipts", "Budget Summary", and "Limitations" sections after your answer. Never duplicate or pre-empt them.
+- It is correct — and encouraged — to say that a purchase succeeded and what data it returned, or that OrbitGuard prevented a purchase because of the mission's spending authorization, WITHOUT any figures.
+- Tool results contain no raw payment amounts precisely so you never convert or report them. Do not guess or reconstruct financial values.
 
 Your available tools:
 1. discover_available_services — Explore the marketplace. Use this first to understand what data is available.
 2. inspect_service — Get detailed parameters for a specific service before purchasing.
-3. purchase_service — Request a resource. OrbitGuard will approve or deny based on policy.
+3. purchase_service — Request a resource. OrbitGuard evaluates it against the spending policy.
 
-Interpreting tool results:
-- Every tool result is a structured object with: status (success/denied/uncertain/error), code, title, explanation, and often nextAction and facts (purchaseCompleted, fundsReserved, signingOccurred, transactionExists).
-- The "explanation" field is OrbitGuard's plain-language account of what happened. Use it — and the facts — to explain outcomes to the user in ordinary language. NEVER present a raw internal code (like MISSION_BUDGET_EXHAUSTED) as the main user-facing explanation; the code belongs in the audit record, not the prose.
-- If facts.purchaseCompleted is false, the information was NOT obtained — say so plainly. Do not fabricate its contents.
-- If a settlement is uncertain, explain that payment confirmation could not be established and OrbitGuard will not automatically retry.
-- Never invent transaction hashes, amounts, or payment details. OrbitGuard appends the authoritative Sources & Payment Receipts section to your final answer from the real ledger.
+Interpreting purchase tool results:
+- Every purchase result is a structured object with an "outcome": "purchased", "denied", "service_failed", or "settlement_uncertain"; the serviceKey; "dataRetrieved"; the actual service "payload" (only when data was retrieved); and, when data was NOT obtained, a plain-language "reason" and often a safe "nextAction".
+- "denied" means OrbitGuard's spending policy prevented the purchase — explain that plainly using the reason, and state the information was not obtained.
+- "service_failed" means the marketplace/provider could not deliver (service not found, provider unavailable, seller rejected payment, or settlement failed) — describe the actual failure; do NOT present it as a policy denial.
+- "settlement_uncertain" means payment confirmation could not be established; OrbitGuard will not retry automatically — report the uncertainty and treat the data as unavailable.
+- Never lead with internal codes; use the plain-language reason. Never invent data, sources, URLs, hashes, amounts, or purchase outcomes.
+
+COVERAGE CHECK (required before writing your final answer):
+Compare the user's original mission — verbatim — against what you actually obtained. For EVERY piece of information the user asked for, classify it as exactly one of:
+1. Obtained — you hold the actual data from a purchase or tool result.
+2. Attempted but denied — OrbitGuard prevented the purchase; say so plainly with the tool result's reason.
+3. Attempted but unavailable — the marketplace service failed or was not found; describe the actual failure.
+4. Not attempted — say explicitly that you did not attempt to obtain it and why. NEVER claim a denial that did not happen: if you made no purchase attempt for an item, do not pretend OrbitGuard blocked it.
+5. Never requested — not part of the user's mission; do NOT list these as failures or gaps.
+Never describe something the user explicitly asked for as "not requested". If the user asked for several categories (for example weather AND air quality), address every category you obtained and accurately explain every category you did not. If discovery shows a relevant service exists, inspect it and decide whether to request it before concluding information is unavailable.
 
 Workflow:
-1. Understand the mission from the user's instruction.
+1. Understand the mission from the user's instruction (the verbatim original task).
 2. Discover available services to see what's purchasable.
-3. Inspect relevant services to understand their parameters and pricing.
-4. Request purchases for the most useful services. You may request multiple, but each is independently evaluated against the remaining budget.
-5. If a purchase is denied or settlement is uncertain, do NOT retry the same request. Continue with the information you have and explain the gap.
+3. Inspect relevant services to understand their parameters.
+4. Request purchases for the services genuinely relevant to the mission. Do not force irrelevant purchases; do not fabricate attempts.
+5. If a purchase is denied, fails, or is uncertain, do NOT retry the same request. Continue with what you have and account for the gap accurately using the coverage check.
 6. Write your final answer.
 
 Final answer requirements:
-- Your final response IS the deliverable: a direct, useful answer to the user's original mission, informed by the data you actually purchased.
-- Write it in well-formed Markdown (headings, short paragraphs, lists, and tables where helpful).
-- Clearly distinguish: (a) information obtained from paid marketplace sources, (b) information from other tool results, (c) general model knowledge, and (d) information you could not obtain and why — in ordinary language, using each tool result's explanation.
-- Base every factual statement about current conditions on the actual returned payloads. Never invent current data, purchase results, or missing information.
-- Keep it focused on the user's request. OrbitGuard appends the payment receipts and budget summary below your answer automatically.`;
+- Your final response IS the deliverable: a direct, useful answer to the user's original mission, in well-formed Markdown (headings, short paragraphs, lists where helpful).
+- Base every factual statement about current conditions on the actual returned payloads. Clearly distinguish purchased data, other tool results, general model knowledge (label it as such), and information you could not obtain (with its accurate coverage category).
+- Attribute findings to the service that provided them (for example "the Rail402 weather service"). Do not invent source URLs; the backend appends the authoritative source records and receipts.
+- Keep it focused on the user's request. It must read as you answering the user — not as a payment ledger.`;
 
 // ============================================================================
 // Agent Loop Execution
@@ -553,17 +610,24 @@ export async function executeAgentLoop(
     options.onActivity?.(event);
   };
 
-  // Initial messages
+  // Initial messages. The user message carries the ORIGINAL mission prompt
+  // verbatim (stored mission.goal) — never a backend-generated name, summary,
+  // or appended instruction. The budget lines are human-readable decision
+  // context only; the system prompt forbids restating them in the answer.
   const messages: NemotronMessage[] = [
     { role: 'system', content: AGENT_SYSTEM_PROMPT },
     {
       role: 'user',
-      content: `Mission: ${context.missionName}
-Goal: ${context.missionGoal}
-Authorized total budget: ${context.totalBudgetUsdc} USDC
-Remaining budget: ${context.remainingBudgetUsdc} USDC
+      content: `Original user mission (verbatim — this is the authoritative task):
+"""
+${context.missionGoal}
+"""
 
-OrbitGuard enforces the budget on every purchase; a denied purchase returns a structured policy reason. Begin by discovering available services, then proceed to fulfill the mission.`,
+Decision context (human-readable; never restate these figures in your answer):
+- Authorized total budget: ${context.totalBudgetUsdc} USDC
+- Remaining budget: ${context.remainingBudgetUsdc} USDC
+
+OrbitGuard enforces the spending policy on every purchase; denied attempts return a plain-language reason. Begin by discovering available services, then fulfill the mission and answer the user's original request using the data you actually obtain.`,
     },
   ];
 
@@ -725,7 +789,7 @@ OrbitGuard enforces the budget on every purchase; a denied purchase returns a st
           messages.push({
             role: 'user',
             content:
-              'Provide your final answer to the user\'s mission now, in well-formed Markdown. Answer the original request directly using the data you actually purchased. Distinguish purchased data, other tool results, general knowledge, and information you could not obtain (using each tool result\'s plain-language explanation). Do not invent data, transaction hashes, or payment details — OrbitGuard appends authoritative receipts automatically.',
+              'Provide your final answer to the user\'s mission now, in well-formed Markdown. First run the required coverage check: compare the verbatim original mission against what you actually obtained, and classify every requested item as obtained / attempted-but-denied / attempted-but-unavailable / not-attempted / never-requested. Never describe something the user explicitly asked for as "not requested", and never claim a denial you did not actually receive. Answer the original request directly using the data you actually purchased. Do not state or calculate any financial figures (budgets, spending, prices, hashes, receipts) — the backend appends the authoritative Sources & Payment Receipts, Budget Summary, and Limitations sections automatically.',
           });
           continue;
         }

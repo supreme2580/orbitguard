@@ -838,12 +838,22 @@ export function MissionDetail() {
                   case 'tool_result': {
                     const result = (data.result ?? {}) as Record<string, any>;
                     const outcomeLine =
-                      typeof result.explanation === 'string' ? result.explanation : null;
+                      typeof result.explanation === 'string'
+                        ? result.explanation
+                        : typeof result.reason === 'string'
+                          ? result.reason
+                          : null;
+                    const stateLine =
+                      typeof result.status === 'string'
+                        ? result.status
+                        : typeof result.outcome === 'string'
+                          ? result.outcome
+                          : null;
                     content = (
                       <div className="min-w-0">
                         <p className="text-text-secondary">
                           Result for <span className="font-mono">{String(data.name)}</span>
-                          {result.status ? ` · ${String(result.status)}` : ''}
+                          {stateLine ? ` · ${String(stateLine)}` : ''}
                         </p>
                         {outcomeLine && (
                           <p className="text-xs text-text-secondary mt-1 break-words">{outcomeLine}</p>

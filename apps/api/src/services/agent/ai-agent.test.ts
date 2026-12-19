@@ -108,7 +108,7 @@ async function seedMission(totalBudgetUnits = 100000): Promise<string> {
 
 async function seedAttempt(
   missionId: string,
-  status: 'SETTLED' | 'DENIED',
+  status: 'SETTLED' | 'DENIED' | 'UNCERTAIN',
   options: { denialCode?: string; transactionHash?: string; amountUnits?: number } = {}
 ): Promise<string> {
   const id = generateId();
@@ -164,9 +164,11 @@ describe('AI procurement agent', () => {
       transactionHash: TX,
       responseData: { weather: 'sunny' },
     });
+    let discoverModelResult: any;
+    let purchaseModelResult: any;
     mocks.executeAgentLoop.mockImplementation(async (_client: unknown, _context: unknown, executeTool: any) => {
-      await executeTool('discover_available_services', { query: 'weather Lagos' });
-      await executeTool('purchase_service', { serviceKey: 'weather', parameters: { city: 'Lagos' } });
+      discoverModelResult = await executeTool('discover_available_services', { query: 'weather Lagos' });
+      purchaseModelResult = await executeTool('purchase_service', { serviceKey: 'weather', parameters: { city: 'Lagos' } });
       return {
         success: true,
         report: 'Final report: weather was purchased for Lagos.',
@@ -178,6 +180,30 @@ describe('AI procurement agent', () => {
 
     expect(result.success).toBe(true);
     expect(result.paymentAttemptIds).toEqual([attemptId]);
+
+    // ---- Model-facing purchase result: research only, zero financial metadata ----
+    expect(purchaseModelResult).toMatchObject({
+      outcome: 'purchased',
+      serviceKey: 'weather',
+      resourceType: 'http',
+      requestParameters: { city: 'Lagos' },
+      dataRetrieved: true,
+      payload: { weather: 'sunny' },
+    });
+    const purchaseJson = JSON.stringify(purchaseModelResult);
+    expect(purchaseJson).not.toContain('paymentAttemptId');
+    expect(purchaseJson).not.toContain('transactionHash');
+    expect(purchaseJson).not.toContain('amountUnits');
+    expect(purchaseJson).not.toContain(TX); // hash never reaches the model
+    expect(purchaseJson).not.toContain('10000'); // raw atomic units never reach the model
+    expect(purchaseJson).not.toMatch(/USDC/); // no financial figures of any kind
+    expect(purchaseModelResult.paymentAttemptId).toBeUndefined();
+    expect(purchaseModelResult.transactionHash).toBeUndefined();
+    expect(purchaseModelResult.amountUnits).toBeUndefined();
+
+    // ---- Discovery/inspection are sanitized too ----
+    expect(discoverModelResult.services[0].listedPriceUsdc).toBe('0.001');
+    expect(discoverModelResult.services[0].priceUnits).toBeUndefined();
     expect(mocks.executeGuardedPayment).toHaveBeenCalledWith(
       expect.objectContaining({
         missionId,
@@ -200,6 +226,27 @@ describe('AI procurement agent', () => {
     expect(report?.bodyMarkdown).toContain('## Sources & Payment Receipts');
     expect(report?.bodyMarkdown).toContain(TX);
     expect(report?.bodyMarkdown).toContain('Total authorized budget');
+  });
+
+  it('keeps discovery/inspection model-facing shapes free of payment plumbing', async () => {
+    const missionId = await seedMission();
+
+    let inspectModelResult: any;
+    mocks.executeAgentLoop.mockImplementation(async (_client: unknown, _context: unknown, executeTool: any) => {
+      inspectModelResult = await executeTool('inspect_service', { serviceKey: 'weather' });
+      return { success: true, report: 'ok: inspected the weather service and answered the mission accordingly.', activityTrace: [] };
+    });
+
+    const result = await executeAiMission(missionId);
+    expect(result.success).toBe(true);
+
+    expect(inspectModelResult.listedPriceUsdc).toBe('0.001');
+    expect(inspectModelResult.priceUnits).toBeUndefined();
+    // Payment plumbing is never exposed to the model.
+    expect(inspectModelResult.payTo).toBeUndefined();
+    expect(inspectModelResult.asset).toBeUndefined();
+    expect(inspectModelResult.network).toBeUndefined();
+    expect(inspectModelResult.scheme).toBeUndefined();
   });
 
   it('returns policy denials to the model and marks useful work partially completed', async () => {
@@ -241,14 +288,23 @@ describe('AI procurement agent', () => {
 
     const result = await executeAiMission(missionId);
 
-    expect(deniedResult).toEqual(
-      expect.objectContaining({
-        success: false,
-        status: 'denied',
-        denialCode: 'MISSION_BUDGET_EXHAUSTED',
-        paymentAttemptId: deniedId,
-      })
-    );
+    // The model receives a plain-language denial — never internal codes,
+    // attempt ids, atomic amounts, or hashes.
+    expect(deniedResult).toMatchObject({
+      outcome: 'denied',
+      serviceKey: 'weather',
+      dataRetrieved: false,
+      informationNotObtained: true,
+    });
+    expect(deniedResult.reason).toContain('remaining mission budget was insufficient');
+    expect(deniedResult.nextAction).toContain('Continue with the data already purchased');
+    const deniedJson = JSON.stringify(deniedResult);
+    expect(deniedJson).not.toContain('MISSION_BUDGET_EXHAUSTED');
+    expect(deniedJson).not.toContain(deniedId);
+    expect(deniedJson).not.toContain('10000');
+    expect(deniedResult.paymentAttemptId).toBeUndefined();
+    expect(deniedResult.amountUnits).toBeUndefined();
+    expect(deniedResult.transactionHash).toBeUndefined();
     expect(result.paymentAttemptIds).toEqual([settledId, deniedId]);
 
     const mission = await db.query.missions.findFirst({ where: eq(schema.missions.id, missionId) });
@@ -258,8 +314,58 @@ describe('AI procurement agent', () => {
     expect(report?.bodyMarkdown).toContain('MISSION_BUDGET_EXHAUSTED');
     expect(report?.bodyMarkdown).toContain('remaining mission budget was insufficient');
     expect(report?.bodyMarkdown).toContain('Signer invoked: no');
-    // The denial was returned to the model with a plain-language explanation.
-    expect(deniedResult.explanation).toContain('remaining mission budget was insufficient');
+  });
+
+  it('distinguishes provider failures, rejections, and uncertainty in model-facing outcomes', async () => {
+    // Provider unavailable -> service_failed (NOT a policy denial).
+    const missionA = await seedMission();
+    mocks.discover.mockRejectedValue(new Error('network down'));
+    let failedResult: any;
+    mocks.executeAgentLoop.mockImplementationOnce(async (_c: unknown, _ctx: unknown, executeTool: any) => {
+      failedResult = await executeTool('purchase_service', { serviceKey: 'weather', parameters: {} });
+      return { success: true, report: 'The marketplace could not be reached, so no data was obtained for this mission.', activityTrace: [] };
+    });
+    await executeAiMission(missionA);
+    expect(failedResult).toMatchObject({
+      outcome: 'service_failed',
+      dataRetrieved: false,
+      informationNotObtained: true,
+    });
+    expect(failedResult.reason).toContain('marketplace provider');
+    expect(JSON.stringify(failedResult)).not.toContain('denied');
+
+    // Policy rejection of the payment destination -> denied, with the plain reason.
+    const missionB = await seedMission();
+    mocks.discover.mockResolvedValue([listing]);
+    const attemptB = await seedAttempt(missionB, 'DENIED', { denialCode: 'RECIPIENT_NOT_APPROVED' });
+    mocks.executeGuardedPayment.mockImplementationOnce(() => {
+      throw new mocks.PolicyDeniedError('RECIPIENT_NOT_APPROVED', 'Recipient not approved', attemptB);
+    });
+    let deniedB: any;
+    mocks.executeAgentLoop.mockImplementationOnce(async (_c: unknown, _ctx: unknown, executeTool: any) => {
+      deniedB = await executeTool('purchase_service', { serviceKey: 'weather', parameters: {} });
+      return { success: true, report: 'OrbitGuard rejected the payment destination, so no data was obtained for this mission.', activityTrace: [] };
+    });
+    await executeAiMission(missionB);
+    expect(deniedB).toMatchObject({ outcome: 'denied', dataRetrieved: false, informationNotObtained: true });
+    expect(deniedB.reason).toContain('payment security rules');
+    expect(JSON.stringify(deniedB)).not.toContain('RECIPIENT_NOT_APPROVED');
+
+    // Uncertain settlement -> settlement_uncertain with a do-not-retry action.
+    const missionC = await seedMission();
+    mocks.discover.mockResolvedValue([listing]);
+    const attemptC = await seedAttempt(missionC, 'UNCERTAIN');
+    mocks.executeGuardedPayment.mockImplementationOnce(() => {
+      throw new mocks.PaymentStatusUncertainError('Settlement not confirmed on-chain', attemptC);
+    });
+    let uncertainC: any;
+    mocks.executeAgentLoop.mockImplementationOnce(async (_c: unknown, _ctx: unknown, executeTool: any) => {
+      uncertainC = await executeTool('purchase_service', { serviceKey: 'weather', parameters: {} });
+      return { success: true, report: 'A settlement could not be confirmed, so this mission reports the uncertainty instead of the data.', activityTrace: [] };
+    });
+    await executeAiMission(missionC);
+    expect(uncertainC).toMatchObject({ outcome: 'settlement_uncertain', dataRetrieved: false });
+    expect(uncertainC.nextAction).toContain('Do not retry');
   });
 
   it('stores and returns a Markdown report beginning with # without JSON parse errors', async () => {
@@ -293,6 +399,25 @@ describe('AI procurement agent', () => {
     // and the envelope API must return it verbatim as a string.
     expect(() => JSON.parse(report!.bodyMarkdown)).toThrow();
 
+    // ---- Report composition: model answer first, backend sections after,
+    // each authoritative section exactly once, no duplicated financials. ----
+    const body = report!.bodyMarkdown;
+    const idxAnswer = body.indexOf('# Lagos City Intelligence Report');
+    const idxReceipts = body.indexOf('## Sources & Payment Receipts');
+    const idxBudget = body.indexOf('## Budget Summary');
+    const idxLimits = body.indexOf('## Limitations');
+    expect(idxAnswer).toBeGreaterThanOrEqual(0);
+    expect(idxAnswer).toBeLessThan(idxReceipts);
+    expect(idxReceipts).toBeLessThan(idxBudget);
+    expect(idxBudget).toBeLessThan(idxLimits);
+    expect(body.split('## Sources & Payment Receipts').length).toBe(2);
+    expect(body.split('## Budget Summary').length).toBe(2);
+    expect(body.split('## Limitations').length).toBe(2);
+    // ---- Financial accuracy: 10,000 atomic units render as 0.001 USDC and
+    // the raw unit figure never appears anywhere in the report. ----
+    expect(body).toContain('**Amount paid:** 0.001 USDC (Stellar Testnet)');
+    expect(body).not.toContain('10000');
+
     const { getReportEnvelopeByMission } = await import('../reports/index.js');
     const envelope = await getReportEnvelopeByMission(missionId);
     expect(envelope?.format).toBe('markdown');
@@ -304,6 +429,7 @@ describe('AI procurement agent', () => {
         serviceKey: 'weather',
         status: 'SETTLED',
         transactionHash: TX,
+        amountUsdc: '0.001',
         purchased: true,
       })
     );

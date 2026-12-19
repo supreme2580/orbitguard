@@ -21,6 +21,7 @@ import {
   type AgentExecutionContext,
   type AgentActivityEvent,
   type ModelServiceInfo,
+  type ModelPurchaseResult,
   type PurchaseServiceResult,
   type InspectServiceResult,
   type DiscoverServicesResult,
@@ -245,7 +246,11 @@ export async function executeAiMission(
             });
           }
 
-          return result;
+          // The model receives ONLY the sanitized research outcome. Internal
+          // payment accounting (attempt id, atomic amounts, hashes, chain
+          // flags, denial codes) was already recorded above in backend
+          // activity events and the payment_attempts ledger.
+          return toModelFacingPurchaseResult(result, serviceKey, parameters);
         }
 
         default:
@@ -371,7 +376,9 @@ async function discoverServices(query?: string): Promise<DiscoverServicesResult>
     method: s.method,
     toolName: s.toolName,
     description: s.description,
-    priceUnits: s.priceUnits,
+    // Financial separation: the model sees a backend-converted human-readable
+    // listed price, never raw atomic base units.
+    listedPriceUsdc: formatUSDC(s.priceUnits),
     trust: s.trust,
     inputExample: s.inputExample as Record<string, unknown> | undefined,
   }));
@@ -394,12 +401,7 @@ async function inspectService(serviceKey: string): Promise<InspectServiceResult>
       resourceType: 'http',
       method: 'GET',
       description: '',
-      priceUnits: 0,
       trust: 'settled',
-      payTo: '',
-      asset: '',
-      network: '',
-      scheme: '',
       outcome: {
         code: outcome.code,
         explanation: outcome.explanation,
@@ -417,12 +419,7 @@ async function inspectService(serviceKey: string): Promise<InspectServiceResult>
       resourceType: 'http',
       method: 'GET',
       description: `Service ${serviceKey} not found in Rail402 catalog`,
-      priceUnits: 0,
       trust: 'settled',
-      payTo: '',
-      asset: '',
-      network: '',
-      scheme: '',
       outcome: {
         code: outcome.code,
         explanation: outcome.explanation,
@@ -438,13 +435,9 @@ async function inspectService(serviceKey: string): Promise<InspectServiceResult>
     method: svc.method,
     toolName: svc.toolName ?? undefined,
     description: svc.description,
-    priceUnits: svc.priceUnits,
+    listedPriceUsdc: formatUSDC(svc.priceUnits),
     trust: svc.trust,
     inputExample: toModelInputExample(svc.inputExample),
-    payTo: svc.payTo,
-    asset: svc.asset,
-    network: svc.network,
-    scheme: svc.scheme,
   };
 }
 
@@ -452,6 +445,78 @@ function toModelInputExample(value: unknown): Record<string, unknown> | undefine
   return typeof value === 'object' && value !== null && !Array.isArray(value)
     ? (value as Record<string, unknown>)
     : undefined;
+}
+
+/**
+ * Sanitize the internal purchase result for the MODEL.
+ *
+ * The model receives research information only: whether the purchase
+ * succeeded, which service, the actual request parameters, the actual
+ * returned payload — and when data was NOT obtained, a plain-language reason
+ * and a safe next action. Raw atomic amounts, transaction hashes,
+ * chain-verification flags, attempt ids, and internal denial codes stay in
+ * backend records (payment_attempts rows + policy/settlement activity
+ * events) and are never serialized into a tool message. Exposing "10000"
+ * atomic units alongside a human-readable budget is what previously caused
+ * Nemotron to misreport "0.01 USDC — the full authorized budget".
+ */
+function toModelFacingPurchaseResult(
+  internal: PurchaseServiceResult,
+  serviceKey: string,
+  parameters: Record<string, string>
+): ModelPurchaseResult {
+  const base = {
+    serviceKey,
+    ...(internal.resourceType ? { resourceType: internal.resourceType } : {}),
+    requestParameters: parameters,
+  };
+
+  switch (internal.status) {
+    case 'settled':
+      return {
+        ...base,
+        outcome: 'purchased',
+        dataRetrieved: true,
+        payload: internal.responseData ?? null,
+      };
+    case 'denied':
+      return {
+        ...base,
+        outcome: 'denied',
+        dataRetrieved: false,
+        informationNotObtained: true,
+        reason:
+          internal.explanation ??
+          internal.denialMessage ??
+          'OrbitGuard prevented this purchase under the mission spending policy.',
+        ...(internal.nextAction ? { nextAction: internal.nextAction } : {}),
+      };
+    case 'uncertain':
+      return {
+        ...base,
+        outcome: 'settlement_uncertain',
+        dataRetrieved: false,
+        informationNotObtained: true,
+        reason:
+          internal.explanation ??
+          'Payment confirmation could not be established; OrbitGuard will not retry automatically.',
+        nextAction:
+          internal.nextAction ??
+          'Do not retry; report the uncertainty and continue with confirmed purchases.',
+      };
+    default:
+      return {
+        ...base,
+        outcome: 'service_failed',
+        dataRetrieved: false,
+        informationNotObtained: true,
+        reason:
+          internal.explanation ??
+          internal.error ??
+          'The purchase could not be completed.',
+        ...(internal.nextAction ? { nextAction: internal.nextAction } : {}),
+      };
+  }
 }
 
 /**
@@ -468,6 +533,9 @@ async function purchaseService(
     walletAddress?: string;
   }
 ): Promise<PurchaseServiceResult> {
+  /** Resolved once the listing is known; stamped onto every result below. */
+  const resolvedListing: { resourceType?: 'http' | 'mcp' } = {};
+
   /** Annotate any result with the registry's plain-language interpretation. */
   const withOutcome = <T extends PurchaseServiceResult>(
     result: T,
@@ -476,6 +544,7 @@ async function purchaseService(
     const outcome = describeOutcome(code);
     return {
       ...result,
+      resourceType: result.resourceType ?? resolvedListing.resourceType,
       explanation: outcome.explanation,
       ...(outcome.nextAction ? { nextAction: outcome.nextAction } : {}),
     };
@@ -512,6 +581,8 @@ async function purchaseService(
       'SERVICE_NOT_FOUND'
     );
   }
+
+  resolvedListing.resourceType = svc.resourceType;
 
   // `settled` is the weakest Bazaar trust level and is never accepted, even
   // when the model asks for it. Denied before the signer is invoked.

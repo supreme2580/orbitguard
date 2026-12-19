@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
+  AGENT_SYSTEM_PROMPT,
   executeAgentLoop,
   NemotronClient,
   type AgentExecutionContext,
@@ -158,6 +159,61 @@ describe('Nemotron agent loop', () => {
     expect(result.error).toContain('HTTP 401');
     expect(executor).not.toHaveBeenCalled();
     expect(complete).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('Mission framing and prompt guarantees', () => {
+  const FINAL_ANSWER =
+    'The weather service was purchased and the payload answered the mission. Air quality was not attempted because no relevant service was selected for this request.';
+
+  it('sends the original mission prompt verbatim, separate from system instructions', async () => {
+    const capturedMessages: Array<Record<string, unknown>> = [];
+    const complete = vi.fn(async (messages: Array<Record<string, unknown>>) => {
+      capturedMessages.push(...messages);
+      return finalCompletion(FINAL_ANSWER);
+    });
+    const client = { complete } as unknown as NemotronClient;
+    const executor = vi.fn(async () => ({}));
+
+    const result = await executeAgentLoop(client, context, executor, { maxTurns: 2 });
+
+    expect(result.success).toBe(true);
+    // System instructions and the user task are separate messages.
+    expect(capturedMessages[0]?.role).toBe('system');
+    expect(capturedMessages[0]?.content).toBe(AGENT_SYSTEM_PROMPT);
+    // The user message carries the EXACT stored goal — no rewritten mission
+    // name, no backend summary, no appended instructions inside the task.
+    const userMessage = String(capturedMessages[1]?.content ?? '');
+    expect(userMessage).toContain(`"""\n${context.missionGoal}\n"""`);
+    expect(userMessage).not.toContain(`Mission: ${context.missionName}`);
+    // The verbatim goal appears exactly once as the authoritative task.
+    expect(userMessage.split(context.missionGoal).length).toBe(2);
+  });
+
+  it('system prompt forbids model-side financial reporting and mandates the coverage check', () => {
+    // Financial separation: the model must never compute or restate figures.
+    expect(AGENT_SYSTEM_PROMPT).toContain('FINANCIAL SEPARATION');
+    expect(AGENT_SYSTEM_PROMPT).toContain('Never state, calculate, or infer');
+    expect(AGENT_SYSTEM_PROMPT).toContain('atomic/base payment units');
+    expect(AGENT_SYSTEM_PROMPT).toContain('transaction hashes');
+    expect(AGENT_SYSTEM_PROMPT).toContain('ledger numbers');
+    // The backend owns the appended sections; the model must not duplicate them.
+    expect(AGENT_SYSTEM_PROMPT).toContain('Sources & Payment Receipts');
+    expect(AGENT_SYSTEM_PROMPT).toContain('Budget Summary');
+    expect(AGENT_SYSTEM_PROMPT).toContain('Limitations');
+    expect(AGENT_SYSTEM_PROMPT).toContain('Never duplicate or pre-empt them');
+    // Coverage check: the five accuracy categories and the explicit rules that
+    // caused the original failures.
+    expect(AGENT_SYSTEM_PROMPT).toContain('COVERAGE CHECK');
+    expect(AGENT_SYSTEM_PROMPT).toContain('Attempted but denied');
+    expect(AGENT_SYSTEM_PROMPT).toContain('Attempted but unavailable');
+    expect(AGENT_SYSTEM_PROMPT).toContain('Not attempted');
+    expect(AGENT_SYSTEM_PROMPT).toContain('Never requested');
+    expect(AGENT_SYSTEM_PROMPT).toContain('asked for as "not requested"');
+    expect(AGENT_SYSTEM_PROMPT).toContain('NEVER claim a denial that did not happen');
+    // Source attribution without invention.
+    expect(AGENT_SYSTEM_PROMPT).toContain('Do not invent source URLs');
+    expect(AGENT_SYSTEM_PROMPT).toContain('Never invent data, sources, URLs, hashes, amounts');
   });
 });
 
