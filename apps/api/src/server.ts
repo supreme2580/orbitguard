@@ -19,8 +19,13 @@ import { walletRoutes } from './routes/wallet';
 import { checkConnection, sqlite } from './db';
 import { migrateDatabase } from './db/migrate';
 
+// Pretty logs are a local-development convenience; pino-pretty is a devDependency
+// and must never be loaded inside a Vercel/Lambda function.
+const isServerless = Boolean(process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME);
+const prettyLogs = config.isDevelopment && !isServerless;
+
 const app = Fastify({
-  logger: config.isDevelopment ? {
+  logger: prettyLogs ? {
     transport: {
       target: 'pino-pretty',
       options: { colorize: true, translateTime: 'HH:MM:ss Z' },

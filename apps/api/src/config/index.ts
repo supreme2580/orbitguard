@@ -77,6 +77,13 @@ export function getEnv(): Env {
   const PLACEHOLDER_SECRET = 'REPLACE_WITH_DEDICATED_TESTNET_SECRET';
   const PLACEHOLDER_SESSION = 'REPLACE_WITH_RANDOM_LONG_SECRET';
 
+  // Vercel sets NODE_ENV=production for deployments, but an empty project
+  // variable can shadow it. Serverless deployments are never local development:
+  // default them to production so secure cookies and structured logs are used.
+  if ((env.VERCEL || env.AWS_LAMBDA_FUNCTION_NAME) && !env.NODE_ENV) {
+    env.NODE_ENV = 'production';
+  }
+
   // Treat the .env.example session placeholder as unset in ALL modes: it is
   // shorter than the validated minimum, and a fresh clone must never crash
   // startup. Test mode gets a dedicated test secret; development falls back to
