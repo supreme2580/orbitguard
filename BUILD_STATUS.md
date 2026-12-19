@@ -317,7 +317,8 @@ sqlite3 apps/api/data/orbitguard.sqlite ".backup ~/orbitguard-backups/orbitguard
 - **No dev-only logger in the function:** the project's empty `NODE_ENV` variable shadowed
   Vercel's automatic `production` value, so Fastify tried to load `pino-pretty` and the
   function crashed. The empty variable was removed; `config` defaults serverless runs to
-  production, and `server.ts` never enables pretty logs on Vercel/Lambda.
+  production, and `server.ts` never enables pretty logs on Vercel/Lambda. The startup
+  banner now reports the real environment instead of a hardcoded `development`.
 - **Vercel build verified locally:** `vercel pull` + `vercel build` from `apps/api`
   succeeds; the function bundle contains the compiled server, better-sqlite3 native
   binaries and all checked-in Drizzle migrations.

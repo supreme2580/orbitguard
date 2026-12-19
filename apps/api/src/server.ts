@@ -203,6 +203,12 @@ async function start() {
     
     await app.listen({ port: config.apiPort, host: '0.0.0.0' });
     
+    const environmentName = config.isProduction
+      ? 'production'
+      : config.isDevelopment
+        ? 'development'
+        : 'test';
+
     console.log(`
 ╔══════════════════════════════════════════════════════════════╗
 ║  OrbitGuard API Server                                        ║
@@ -210,7 +216,7 @@ async function start() {
 ║  Network:     ${config.stellarNetwork.padEnd(40)} ║
 ║  API Port:    ${String(config.apiPort).padEnd(40)} ║
 ║  Web Origin:  ${config.webOrigin.padEnd(40)} ║
-║  Environment: ${'development'.padEnd(40)} ║
+║  Environment: ${environmentName.padEnd(40)} ║
 ╚══════════════════════════════════════════════════════════════╝
     `);
     
