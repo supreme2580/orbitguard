@@ -1,8 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
   executeAgentLoop,
+  NemotronClient,
   type AgentExecutionContext,
-  type NemotronClient,
   type NemotronCompletionResponse,
 } from './nemotron';
 
@@ -158,5 +158,35 @@ describe('Nemotron agent loop', () => {
     expect(result.error).toContain('HTTP 401');
     expect(executor).not.toHaveBeenCalled();
     expect(complete).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('NemotronClient key redaction', () => {
+  it('strips the API key from provider error messages before they propagate', async () => {
+    const secret = 'nvapi-secret-test-key-0000000000';
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => ({
+        ok: false,
+        status: 401,
+        text: async () => `invalid token provided: ${secret}`,
+      }))
+    );
+    const client = new NemotronClient({
+      baseUrl: 'https://example.test/v1',
+      apiKey: secret,
+      model: 'test-model',
+    });
+
+    let message = '';
+    try {
+      await client.complete([{ role: 'user', content: 'hi' }]);
+    } catch (error) {
+      message = error instanceof Error ? error.message : String(error);
+    }
+
+    expect(message).toContain('[REDACTED]');
+    expect(message).not.toContain(secret);
+    vi.unstubAllGlobals();
   });
 });

@@ -116,6 +116,17 @@ export class NemotronClient {
     this.timeoutMs = config.requestTimeoutMs ?? 60000;
   }
 
+  /**
+   * Defense in depth: strip this client's own API key from any text before it
+   * leaves the client. Provider error bodies, fetch exceptions, activity
+   * events, agent_runs.error_code, and run responses all flow through these
+   * messages — the key must never reach logs, events, reports, or the UI.
+   */
+  private redact(text: string): string {
+    if (!this.apiKey) return text;
+    return text.split(this.apiKey).join('[REDACTED]');
+  }
+
   static fromEnv(): NemotronClient | null {
     const baseUrl = config.llmBaseUrl;
     const apiKey = config.llmApiKey;
@@ -191,7 +202,7 @@ export class NemotronClient {
     if (!response.ok) {
       const errorText = await response.text().catch(() => '');
       throw new NemotronError(
-        `Nemotron stream request failed: HTTP ${response.status} ${errorText.slice(0, 200)}`,
+        `Nemotron stream request failed: HTTP ${response.status} ${this.redact(errorText.slice(0, 200))}`,
         `nemotron_http_${response.status}`,
         response.status,
         response.status === 429 || response.status >= 500
@@ -265,7 +276,7 @@ export class NemotronClient {
         }
 
         throw new NemotronError(
-          `Nemotron request failed: HTTP ${response.status} ${errorText.slice(0, 300)}`,
+          `Nemotron request failed: HTTP ${response.status} ${this.redact(errorText.slice(0, 300))}`,
           code,
           response.status,
           retryable
@@ -280,7 +291,9 @@ export class NemotronClient {
         throw new NemotronError('Request timeout', 'nemotron_timeout', null, true);
       }
       throw new NemotronError(
-        `Nemotron request failed: ${error instanceof Error ? error.message : 'unknown'}`,
+        this.redact(
+          `Nemotron request failed: ${error instanceof Error ? error.message : 'unknown'}`
+        ),
         'nemotron_network_error',
         null,
         true
