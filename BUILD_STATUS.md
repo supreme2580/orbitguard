@@ -371,9 +371,10 @@ sqlite3 apps/api/data/orbitguard.sqlite ".backup ~/orbitguard-backups/orbitguard
 ## Pass 7 (2026-12-19): deploy the frontend and document the duration caveat
 
 - **Frontend deployed:** created Vercel project `orbitguard-web` and deployed the React/Vite app
-  to `https://orbitguard-web-nine.vercel.app` (deployment
-  `dpl_upMCAKmfFzQnvu3hen7CyCqXMkct`). The production bundle embeds
-  `VITE_API_BASE_URL=https://orbitguard-theta.vercel.app/api`.
+  to `https://orbitguard-web-nine.vercel.app` (current production deployment
+  `dpl_AaTFaEjHLNYdxJwgmKrsWRs3uPjt`). The production bundle embeds
+  `VITE_API_BASE_URL=https://orbitguard-theta.vercel.app/api`. A root `vercel.json` rewrite sends
+  non-asset routes to `index.html`, so direct visits to `/missions` and `/missions/new` work.
 - **Monorepo build:** the web project installs from the repository root and runs
   `pnpm --filter @orbitguard/shared build && pnpm --filter @orbitguard/web build`, emitting
   `apps/web/dist`.
