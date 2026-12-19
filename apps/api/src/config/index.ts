@@ -94,6 +94,10 @@ export function getEnv(): Env {
       env.STELLAR_SECRET_KEY = 'SAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWH';
     }
   } else if (env.STELLAR_SECRET_KEY === PLACEHOLDER_SECRET) {
+    // The placeholder is not a valid 56-char key: treat it as "not configured"
+    // so a fresh clone (cp .env.example .env) can migrate and run the UI.
+    // `pnpm rotate:testnet` creates the real funded testnet identity.
+    delete env.STELLAR_SECRET_KEY;
     console.warn(
       '⚠️  STELLAR_SECRET_KEY is still the .env.example placeholder. Run `pnpm rotate:testnet` to create a funded testnet identity.'
     );
