@@ -325,6 +325,12 @@ sqlite3 apps/api/data/orbitguard.sqlite ".backup ~/orbitguard-backups/orbitguard
 - **Verification:** `pnpm check` green (136 unit tests, lint, typecheck, build);
   `pnpm test:e2e` 48/48. `require('@stellar/stellar-sdk')` and `require('@x402/stellar')`
   both load with Vercel's `--no-experimental-require-module` plus the new flag.
+  `vercel pull` + `vercel build` from `apps/api` succeeds and `vercel dev` serves
+  `/api/health` with no ephemeral-DB warning.
+- **Live production verification (`509eccd`):** `https://orbitguard-theta.vercel.app/api/health`,
+  `/api/services` and `/api/ai/provider` all return HTTP 200. Runtime logs show the
+  production environment, structured Pino logs, 3 tracked migrations and no
+  `ERR_REQUIRE_ESM`, `pino-pretty`, or database-path warning.
 
 ## Evidence of Hackathon Work
 All code written during the hackathon period. Commit history shows progressive implementation.
