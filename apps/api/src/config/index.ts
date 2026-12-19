@@ -76,12 +76,22 @@ export function getEnv(): Env {
   const env = { ...process.env };
   const PLACEHOLDER_SECRET = 'REPLACE_WITH_DEDICATED_TESTNET_SECRET';
   const PLACEHOLDER_SESSION = 'REPLACE_WITH_RANDOM_LONG_SECRET';
+
+  // Treat the .env.example session placeholder as unset in ALL modes: it is
+  // shorter than the validated minimum, and a fresh clone must never crash
+  // startup. Test mode gets a dedicated test secret; development falls back to
+  // the local-only secret in `config.sessionSecret` (sessions simply do not
+  // persist across restarts, which is fine locally).
+  if (!env.SESSION_SECRET || env.SESSION_SECRET === PLACEHOLDER_SESSION) {
+    delete env.SESSION_SECRET;
+    if (process.env.NODE_ENV === 'test') {
+      env.SESSION_SECRET = 'test-session-secret-at-least-32-chars-long';
+    }
+  }
+
   if (process.env.NODE_ENV === 'test') {
     if (!env.STELLAR_SECRET_KEY || env.STELLAR_SECRET_KEY === PLACEHOLDER_SECRET) {
       env.STELLAR_SECRET_KEY = 'SAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWH';
-    }
-    if (!env.SESSION_SECRET || env.SESSION_SECRET === PLACEHOLDER_SESSION) {
-      env.SESSION_SECRET = 'test-session-secret-at-least-32-chars-long';
     }
   } else if (env.STELLAR_SECRET_KEY === PLACEHOLDER_SECRET) {
     console.warn(
