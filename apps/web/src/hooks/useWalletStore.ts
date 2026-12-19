@@ -4,6 +4,7 @@ import {
   getWalletProvider,
   STELLAR_TESTNET_NETWORK,
 } from '../lib/walletProvider';
+import { API_BASE } from '../lib/api';
 
 export interface PersonalWalletState {
   connected: boolean;
@@ -45,8 +46,6 @@ interface WalletState {
   disconnectPersonalWallet: () => Promise<void>;
   refreshPersonalWallet: () => Promise<void>;
 }
-
-const API_BASE = '/api';
 
 const initialPersonal: PersonalWalletState = {
   connected: false,

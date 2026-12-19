@@ -280,10 +280,29 @@ pnpm build          # production builds (tsc + vite)
 pnpm start          # run built API (node dist/server.js)
 ```
 
+### Frontend API endpoint
+
+The frontend resolves its API base from the build-time variable
+`VITE_API_BASE_URL` (`apps/web/src/lib/api.ts`):
+
+- **Unset (local development):** same-origin `/api` — the Vite dev server
+  proxies it to `http://localhost:4000`. No configuration needed.
+- **Production builds:** `apps/web/.env.production` (committed; a public URL,
+  not a secret) points at the deployed backend:
+  `VITE_API_BASE_URL=https://orbitguard-theta.vercel.app/api`.
+- **Temporary override** (e.g. developing the local frontend against the
+  deployed API):
+  `VITE_API_BASE_URL=https://orbitguard-theta.vercel.app/api pnpm --filter @orbitguard/web dev`
+
+The deployed API must allow the frontend's origin via its `WEB_ORIGIN` CORS
+setting. Note: cookie-bound flows (personal-wallet session + signing bridge)
+require cross-site cookies when the frontend and API are on different sites;
+the demo-wallet and all read/public flows work without cookies.
+
 ## Testing
 
 ```bash
-pnpm test           # 117 unit/integration tests, fully mocked, no network
+pnpm test           # 136 unit/integration tests, fully mocked, no network
 pnpm test:e2e       # 48 Playwright browser tests (3 projections), mocked API + mock wallet; no payments
 pnpm check          # lint + typecheck + test + build (must exit 0)
 pnpm test:testnet   # OPT-IN live Testnet spend (ENABLE_TESTNET_SPEND=true, tiny cap)

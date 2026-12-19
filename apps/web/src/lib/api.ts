@@ -2,7 +2,22 @@
  * OrbitGuard API Client
  */
 
-const API_BASE = '/api';
+/**
+ * Resolve the API base URL from the optional `VITE_API_BASE_URL` build-time
+ * variable:
+ *  - unset/empty  → same-origin `/api` (local dev: Vite proxy → localhost:4000)
+ *  - absolute URL → trailing slashes trimmed and the `/api` suffix ensured,
+ *    e.g. `https://orbitguard-theta.vercel.app` → `.../vercel.app/api`
+ *
+ * The value is a public URL embedded in the bundle — never a secret.
+ */
+export function resolveApiBase(raw: string | undefined): string {
+  const base = (raw ?? '').trim().replace(/\/+$/, '');
+  if (!base) return '/api';
+  return /\/api$/.test(base) ? base : `${base}/api`;
+}
+
+export const API_BASE = resolveApiBase(import.meta.env.VITE_API_BASE_URL);
 
 export interface ApiResponse<T> {
   data?: T;

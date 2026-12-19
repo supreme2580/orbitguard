@@ -267,11 +267,35 @@ sqlite3 apps/api/data/orbitguard.sqlite ".backup ~/orbitguard-backups/orbitguard
    OrbitGuard verifies the network at connect time and again immediately before each signature.
 7. **Demo video** still to be recorded.
 
+## Pass 4 (2026-12-19): environment-independent API build + configurable frontend endpoint
+
+- **Vercel build fix (`bf0da41`):** remote builds failed with `Response` member errors because
+  @types/node's global `Response` collapses to `{}` when anything in scope declares a global
+  `onmessage`. Added an explicitly typed fetch surface (`apps/api/src/utils/fetch.ts`,
+  `orbitFetch`) and migrated every ambient `fetch`/`Response`/`RequestInit` usage (nemotron,
+  x402 payment path — type-level only, rail402 client, stellar friendbot); pinned API
+  `types: ["node"]`; added fetch-wrapper unit tests. Type-level fix only — no request semantics
+  or payment-boundary changes. Local: 132 tests, build, and 48/48 E2E green at that commit.
+- **Frontend API endpoint (`this commit`):** `resolveApiBase()` + `VITE_API_BASE_URL`
+  (typed via `src/vite-env.d.ts`); unset → same-origin `/api` (dev proxy unchanged);
+  committed `apps/web/.env.production` → `https://orbitguard-theta.vercel.app/api`;
+  `useWalletStore` reuses the shared `API_BASE`; 4 new resolver tests (web suite now 13).
+  Production bundle verified to contain the deployed URL; dev/E2E behavior unchanged (48/48).
+- **Deployed API runtime status (honest):** `https://orbitguard-theta.vercel.app/api/*`
+  currently returns `500 FUNCTION_INVOCATION_FAILED`. The repo has no serverless entry
+  (`server.ts` only calls `app.listen`), `better-sqlite3` is a native module whose build script
+  Vercel ignores, SQLite is a local WAL file on an ephemeral filesystem, and mission runs are
+  long-lived. The Vercel build now passes, but a serverless runtime for this API needs a
+  deliberate architecture decision (serverless handler + external database, or container/VM
+  hosting). Do not claim the deployed endpoint works until that is done and verified.
+
 ## Next Actions
-1. Record a live agentic run (demo wallet) with a fresh low-budget mission and rotate any temporarily
+1. Decide API hosting: container/VM (recommended, works as-is) or serverless redesign
+   (handler export + external DB + timeout strategy) — then verify the deployed endpoint live.
+2. Record a live agentic run (demo wallet) with a fresh low-budget mission and rotate any temporarily
    used inference key.
-2. Live-test the personal-wallet signing flow with a funded Testnet wallet and record the evidence.
-3. Record the demo video.
+3. Live-test the personal-wallet signing flow with a funded Testnet wallet and record the evidence.
+4. Record the demo video.
 
 ## Evidence of Hackathon Work
 All code written during the hackathon period. Commit history shows progressive implementation.
