@@ -8,7 +8,7 @@ import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import * as schema from './schema';
 import { config } from '../config';
-import { accessSync, constants, mkdirSync } from 'fs';
+import { mkdirSync } from 'fs';
 import { basename, dirname, resolve } from 'path';
 
 type SqliteDb = InstanceType<typeof Database>;
@@ -18,56 +18,29 @@ type SqliteDb = InstanceType<typeof Database>;
 const isTest = process.env.NODE_ENV === 'test' || process.env.VITEST;
 
 /**
- * Open the SQLite database, tolerating read-only filesystems.
- *
- * Serverless runtimes (e.g. Vercel Lambda) mount a READ-ONLY filesystem
- * except /tmp, so a configured path like ./data/orbitguard.sqlite crashes
- * module loading with EROFS. When the configured location is unusable we
- * fall back to /tmp and warn loudly: the database is then EPHEMERAL — it
- * lives inside one instance only, is recreated on every cold start, and is
- * not shared across invocations. Durable state requires persistent storage
- * (a VM/container host) or a serverless-compatible database.
+ * Serverless runtimes (e.g. Vercel Lambda) mount a READ-ONLY filesystem except
+ * /tmp. There the /tmp database is the SOLE way to store state: we do not try
+ * the configured ./data path and do not emit a warning about it. The database
+ * is EPHEMERAL — per-instance, recreated on cold start, never shared across
+ * invocations. Durable state requires persistent storage or a serverless DB.
  */
-function openDatabaseFile(preferred: string): { db: SqliteDb; path: string; ephemeral: boolean } {
-  const candidates =
-    preferred === ':memory:'
-      ? [preferred]
-      : [preferred, resolve('/tmp', basename(preferred))];
+const isServerless = Boolean(process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME);
 
-  let lastError: unknown;
-  for (let i = 0; i < candidates.length; i += 1) {
-    const candidate = candidates[i]!;
-    try {
-      if (candidate !== ':memory:') {
-        mkdirSync(dirname(candidate), { recursive: true });
-        // A directory can exist yet be unwritable (or the FS read-only):
-        // mkdir alone is not enough.
-        accessSync(dirname(candidate), constants.W_OK);
-      }
-      const db = new Database(candidate);
-      if (i > 0) {
-        console.warn(
-          `⚠️  Database path "${preferred}" is not usable on this filesystem. ` +
-            `Using EPHEMERAL fallback "${candidate}": data is per-instance, recreated on ` +
-            `cold start, and not shared across invocations. For durable state, host on ` +
-            `persistent storage or set DATABASE_URL to a serverless-compatible database.`
-        );
-      }
-      return { db, path: candidate, ephemeral: i > 0 };
-    } catch (error) {
-      lastError = error;
-      // Any failure (EROFS, EACCES, SQLITE_CANTOPEN, …) moves to the next
-      // candidate; the final failure rethrows the original error.
-    }
+function openDatabaseFile(path: string): SqliteDb {
+  if (path !== ':memory:') {
+    mkdirSync(dirname(path), { recursive: true });
   }
-  throw lastError;
+  return new Database(path);
 }
 
-const configuredDbPath = isTest
+const configuredDbPath = config.databaseUrl.replace('file:', '') || resolve(__dirname, '../../data/orbitguard.sqlite');
+const dbPath = isTest
   ? ':memory:'
-  : config.databaseUrl.replace('file:', '') || resolve(__dirname, '../../data/orbitguard.sqlite');
+  : isServerless
+    ? resolve('/tmp', basename(configuredDbPath))
+    : configuredDbPath;
 
-const opened = openDatabaseFile(configuredDbPath);
+const opened = { db: openDatabaseFile(dbPath) };
 
 // Create SQLite database with WAL mode for better concurrency.
 // Explicit InstanceType annotation keeps the emitted declaration nameable

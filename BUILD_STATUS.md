@@ -297,6 +297,30 @@ sqlite3 apps/api/data/orbitguard.sqlite ".backup ~/orbitguard-backups/orbitguard
 3. Live-test the personal-wallet signing flow with a funded Testnet wallet and record the evidence.
 4. Record the demo video.
 
+## Pass 5 (2026-12-19): make the Fastify API a real Vercel deployment
+
+- **Root directory confirmed:** the `orbitguard` Vercel project deploys `apps/api` with
+  the Fastify preset. Vercel detects `src/server.ts` and wraps the `listen()` server in a
+  single function; no hand-written serverless handler is needed.
+- **Sole serverless database path:** `apps/api/src/db/index.ts` now uses `/tmp/<db-name>`
+  whenever `VERCEL` or `AWS_LAMBDA_FUNCTION_NAME` is set. The configured `./data` path is
+  not attempted and the ephemeral warning is gone; tests still use `:memory:`.
+- **ESM dependency fix (documented Vercel setting):** Vercel disables `require(esm)` by
+  default, so the CJS `@stellar/stellar-sdk` build crashed on ESM-only transitive deps.
+  `NODE_OPTIONS=--experimental-require-module` is now a project environment variable for
+  Production, Preview and Development, and checked into `apps/api/vercel.json` for
+  reproducible setup. The temporary `pnpm patch` shim was removed — no vendored/edited
+  third-party code remains.
+- **Runtime pinned to a supported version:** `apps/api/package.json` declares
+  `engines.node: "24.x"`, overriding the project's discontinued `26.x` setting. Vercel's
+  local builder now produces `nodejs24.x` functions.
+- **Vercel build verified locally:** `vercel pull` + `vercel build` from `apps/api`
+  succeeds; the function bundle contains the compiled server, better-sqlite3 native
+  binaries and all checked-in Drizzle migrations.
+- **Verification:** `pnpm check` green (136 unit tests, lint, typecheck, build);
+  `pnpm test:e2e` 48/48. `require('@stellar/stellar-sdk')` and `require('@x402/stellar')`
+  both load with Vercel's `--no-experimental-require-module` plus the new flag.
+
 ## Evidence of Hackathon Work
 All code written during the hackathon period. Commit history shows progressive implementation.
 Repository: https://github.com/supreme2580/orbitguard
