@@ -13,8 +13,9 @@
     "test:testnet": "pnpm --filter @orbitguard/api test:testnet",
     "check": "pnpm lint && pnpm typecheck && pnpm test && pnpm build",
     "setup:testnet": "pnpm --filter @orbitguard/api setup:testnet",
-    "db:push": "pnpm --filter @orbitguard/api db:push",
-    "db:studio": "pnpm --filter @orbitguard/api db:studio"
+    "db:studio": "pnpm --filter @orbitguard/api db:studio",
+    "db:generate": "pnpm --filter @orbitguard/api db:generate",
+    "db:migrate": "pnpm --filter @orbitguard/api db:migrate"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",

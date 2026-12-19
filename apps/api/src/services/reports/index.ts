@@ -16,13 +16,12 @@ type PaymentAttemptRow = typeof schema.paymentAttempts.$inferSelect;
 
 /**
  * Map a reports-table row to the shared Report type: `sources` is stored as a
- * JSON string and `agentMode` as plain text, so both need conversion.
+ * JSON string and needs conversion.
  */
 function toReport(row: ReportRow): Report {
   return {
     ...row,
     sources: JSON.parse(row.sources) as Report['sources'],
-    agentMode: row.agentMode as Report['agentMode'],
   };
 }
 
@@ -77,7 +76,6 @@ export interface ReportMetadata {
   missionId: string;
   title: string;
   summary: string;
-  agentMode: Report['agentMode'];
   createdAt: string;
   sources: Report['sources'];
   paymentReceipts: PaymentReceipt[];
@@ -160,7 +158,6 @@ export async function getReportEnvelopeByMission(
       missionId: report.missionId,
       title: report.title,
       summary: report.summary,
-      agentMode: report.agentMode,
       createdAt: report.createdAt,
       sources: report.sources,
       paymentReceipts: attempts.map(receiptFor),

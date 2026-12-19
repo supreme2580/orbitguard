@@ -85,6 +85,17 @@ they conflict with this section or the code, the code is authoritative.
 11. **Tests** — 117 mocked unit/integration tests plus 48 Playwright browser tests (3 projections,
     mocked API + mock wallet provider). Live Testnet settlements recorded before the Nemotron-only
     runtime prove the payment boundary, not a completed live agentic run.
+12. **Database migrations** — `apps/api/src/db/schema.ts` is the single authoritative schema.
+    Versioned SQL migrations are generated with `drizzle-kit generate` (`pnpm db:generate`) into
+    the checked-in `apps/api/drizzle/` folder and applied with `pnpm db:migrate` (Drizzle's own
+    migrator, tracked in `__drizzle_migrations`, never re-applied). The API runs the same tracked
+    check at startup. The historical hand-written `push.ts` and the duplicated test DDL are gone;
+    tests initialize isolated in-memory databases with the identical migration mechanism.
+    Pre-migration databases are adopted only after a normalized structural fingerprint
+    (columns/defaults/uniqueness/indexes/FKs) proves they match a known migration state exactly —
+    otherwise migration refuses rather than guessing. Obsolete deterministic-mode `agent_mode`
+    columns were dropped via migration `0002`. The local dev database was reset on 2026-12-19
+    (backup kept outside the repository) so the app starts with an empty, agentic-only workspace.
 
 ---
 

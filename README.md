@@ -197,6 +197,7 @@ orbitguard/
 ├── apps/
 │   ├── web/                 # React frontend (pages: missions, approval, detail, services, activity, settings)
 │   └── api/
+│       ├── drizzle/         # checked-in generated SQL migrations + journal (authoritative history)
 │       └── src/
 │           ├── routes/      # missions, services (Bazaar), activity, health, wallet (personal + signing bridge)
 │           ├── services/
@@ -207,7 +208,7 @@ orbitguard/
 │           │   ├── outcomes/ # centralized human-readable outcome registry
 │           │   ├── wallet/  # personal-wallet signing bridge (session-scoped)
 │           │   └── stellar/ # Horizon lookups, settlement verification, wallet status
-│           ├── db/          # Drizzle schema + serialized transactions
+│           ├── db/          # authoritative Drizzle schema, migration runner, serialized transactions
 │           └── config/      # env validation, testnet-only enforcement
 ├── packages/shared/         # Zod schemas, types, atomic USDC helpers
 ├── docs/evidence/           # XLM402 outage screenshot + provider migration history
@@ -223,9 +224,30 @@ orbitguard/
 pnpm install
 cp .env.example .env
 pnpm rotate:testnet        # or setup:testnet: fresh testnet identity, Friendbot XLM, USDC trustline + swap
-pnpm db:push               # create SQLite tables
+pnpm db:migrate            # create/upgrade the SQLite database from checked-in migrations
 pnpm dev                   # API on :4000, web on :5173 (run `pnpm --filter @orbitguard/web dev` if not using root dev)
 ```
+
+### Database and migrations
+
+- **Authoritative schema:** `apps/api/src/db/schema.ts` (Drizzle ORM declarations). All tables,
+  columns, defaults, foreign keys, indexes, and unique constraints live there — nowhere else.
+- **Versioned migrations:** generated from schema changes with `pnpm db:generate`
+  (`drizzle-kit generate`) into `apps/api/drizzle/` (SQL files + journal + snapshots — checked in).
+- **Applying migrations:** `pnpm db:migrate`. Applied versions are tracked in the
+  `__drizzle_migrations` table; completed migrations never re-run. The API also runs the same
+  tracked migration check at startup, so a fresh clone works after `pnpm db:migrate` (or even
+  without it — startup migrates idempotently).
+- **Existing databases:** pre-migration databases (created by the historical push script) are
+  adopted only after their schema is *structurally verified* to match a known migration state
+  (normalized column/default/uniqueness/index/FK fingerprint). If it matches no known state,
+  migration refuses to run rather than guessing. Data is never dropped or rewritten by adoption.
+- **Tests:** initialize isolated in-memory SQLite databases with the *same* checked-in migrations
+  (`src/test/setup.ts` calls the same `migrateDatabase()`). No hand-written schema DDL exists in
+  test setup or any push script; `src/db/migrations.test.ts` proves fresh, legacy-upgraded, and
+  idempotent-migration databases all reach one identical schema.
+- **Obsolete structures:** the legacy deterministic-mode `agent_mode` columns were removed via
+  migration `0002_drop_legacy_agent_mode`.
 
 ### Environment variables
 

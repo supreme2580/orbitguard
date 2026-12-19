@@ -152,7 +152,6 @@ export interface ReportMetadata {
   missionId: string;
   title: string;
   summary: string;
-  agentMode: string;
   createdAt: string;
   sources: Array<{
     id: string;

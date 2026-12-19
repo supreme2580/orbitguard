@@ -156,6 +156,25 @@ Before changing x402 code:
 3. Check `@x402/stellar/exact/client` exports
 4. Do not mix incompatible v1/v2 packages
 
+## Database & Migrations Rules
+- **One source of truth:** `apps/api/src/db/schema.ts` (Drizzle). Never hand-write schema DDL in
+  test setup, scripts, helpers, or docs. The historical `src/db/push.ts` is deleted — do not
+  recreate it.
+- **Schema changes:** edit `schema.ts`, then `pnpm db:generate` (drizzle-kit) to produce a new
+  versioned migration in `apps/api/drizzle/` (SQL + journal + snapshots are checked in). Do not
+  hand-edit generated migrations except to regenerate them.
+- **Applying:** `pnpm db:migrate`. Tracked in `__drizzle_migrations`; never re-applies completed
+  migrations. The API server runs the same tracked check at startup.
+- **Existing databases:** adoption of pre-migration databases happens only after a structural
+  fingerprint match (columns/defaults/uniqueness/indexes/FKs, normalized for representation
+  differences). Never blindly stamp migrations as applied; an unmatched schema must refuse.
+- **Tests:** initialize isolated databases with the same `migrateDatabase()` mechanism
+  (`src/test/setup.ts`); clean up rows only, never schema. Keep `src/db/migrations.test.ts`
+  (fresh/legacy/idempotent/refusal/consistency proofs) green.
+- **Obsolete structures:** remove fields/tables that exist only for deleted workflows via proper
+  migrations (e.g. deterministic-mode `agent_mode`, dropped in `0002`). Never keep a removed
+  execution mode alive just to accommodate old rows.
+
 ## Repository Structure
 ```
 orbitguard/

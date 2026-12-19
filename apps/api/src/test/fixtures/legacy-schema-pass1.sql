@@ -1,42 +1,17 @@
-/**
- * Database Push Script
- * 
- * Creates all tables if they don't exist.
- * Run with: pnpm db:push
- * 
- * Note: In test environment (NODE_ENV=test), uses in-memory database
- * so this script is a no-op for tests.
- */
+-- ============================================================================
+-- FROZEN HISTORICAL FIXTURE — do not "fix" or regenerate.
+--
+-- Exact DDL that the legacy hand-written push.ts script created for a fresh
+-- database at commit cd1b28c (the pre-migration production schema). Migration
+-- tests use it to prove checked-in migrations upgrade a real old database to
+-- the authoritative Drizzle schema without losing data.
+--
+-- This is TEST DATA representing a historical schema state. It is not a
+-- maintained copy of the application schema — the authoritative schema lives
+-- in src/db/schema.ts and the versioned changes in apps/api/drizzle/.
+-- ============================================================================
 
-import '../scripts/load-env';
 
-import Database from 'better-sqlite3';
-import { mkdirSync } from 'fs';
-import { dirname } from 'path';
-
-// Load config manually to get database URL
-const config = {
-  databaseUrl: process.env.DATABASE_URL || 'file:./data/orbitguard.sqlite',
-};
-
-// Skip table creation in test environment (uses in-memory DB)
-const isTest = process.env.NODE_ENV === 'test' || process.env.VITEST;
-if (isTest) {
-  console.log('🧪 Test environment detected - skipping table creation (using in-memory DB)');
-  process.exit(0);
-}
-
-// Ensure data directory exists
-const dbPath = config.databaseUrl.replace('file:', '');
-mkdirSync(dirname(dbPath), { recursive: true });
-
-// Create SQLite database with WAL mode for better concurrency
-const sqlite = new Database(dbPath);
-sqlite.pragma('journal_mode = WAL');
-sqlite.pragma('foreign_keys = ON');
-sqlite.pragma('busy_timeout = 5000');
-
-const createTables = `
 -- Missions
 CREATE TABLE IF NOT EXISTS missions (
   id TEXT PRIMARY KEY,
@@ -55,9 +30,7 @@ CREATE TABLE IF NOT EXISTS missions (
   started_at TEXT,
   completed_at TEXT,
   policy_version INTEGER NOT NULL DEFAULT 1,
-  report_id TEXT,
-  payment_wallet TEXT NOT NULL DEFAULT 'demo',
-  payment_wallet_address TEXT
+  report_id TEXT
 );
 
 -- Mission Services
@@ -124,7 +97,6 @@ CREATE TABLE IF NOT EXISTS payment_attempts (
   chain_verified INTEGER,
   chain_ledger INTEGER,
   provider_response_digest TEXT,
-  response_payload TEXT,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
@@ -176,58 +148,3 @@ CREATE INDEX IF NOT EXISTS payment_attempts_status_idx ON payment_attempts(statu
 CREATE INDEX IF NOT EXISTS agent_runs_mission_idx ON agent_runs(mission_id);
 CREATE INDEX IF NOT EXISTS run_events_mission_idx ON run_events(mission_id);
 CREATE INDEX IF NOT EXISTS run_events_created_at_idx ON run_events(created_at);
-`;
-
-/** Idempotently add columns introduced after a database was first created. */
-function ensureColumns() {
-  const additions: Array<{ table: string; column: string; ddl: string }> = [
-    {
-      table: 'missions',
-      column: 'payment_wallet',
-      ddl: `ALTER TABLE missions ADD COLUMN payment_wallet TEXT NOT NULL DEFAULT 'demo'`,
-    },
-    {
-      table: 'missions',
-      column: 'payment_wallet_address',
-      ddl: `ALTER TABLE missions ADD COLUMN payment_wallet_address TEXT`,
-    },
-    {
-      table: 'payment_attempts',
-      column: 'response_payload',
-      ddl: `ALTER TABLE payment_attempts ADD COLUMN response_payload TEXT`,
-    },
-  ];
-
-  for (const { table, column, ddl } of additions) {
-    const columns = sqlite
-      .prepare(`PRAGMA table_info(${table})`)
-      .all() as Array<{ name: string }>;
-    const exists = columns.some((c) => c.name === column);
-    if (!exists) {
-      sqlite.exec(ddl);
-      console.log(`   + added ${table}.${column}`);
-    }
-  }
-}
-
-async function push() {
-  console.log('📦 Creating database tables...');
-  
-  try {
-    sqlite.exec(createTables);
-    ensureColumns();
-    console.log('✅ Database tables created successfully');
-    
-    // Verify tables exist
-    const tables = sqlite.prepare(`
-      SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'
-    `).all();
-    
-    console.log('📋 Tables:', (tables as Array<{ name: string }>).map(t => t.name).join(', '));
-  } catch (error) {
-    console.error('❌ Failed to create tables:', error);
-    process.exit(1);
-  }
-}
-
-push();

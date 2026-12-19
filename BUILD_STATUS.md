@@ -12,7 +12,10 @@
   atomic run claiming, live activity, honest terminal statuses, mocked E2E, and docs updated.
   Pass 2 adds readable agent activity, model-authored Markdown reports with authoritative receipts,
   purchased-payload inspection, a centralized outcome registry, draft editing, full responsive
-  coverage, and personal Stellar wallet funding behind the unchanged policy gate.
+  coverage, and personal Stellar wallet funding behind the unchanged policy gate. Pass 3 replaces
+  the duplicated SQLite DDL with one authoritative Drizzle schema + checked-in versioned
+  migrations (safe adoption for old databases), drops obsolete deterministic-mode columns, and
+  resets the local dev database to a clean agentic-only workspace (backup kept outside the repo).
   `pnpm check` and `pnpm test:e2e` are green.
 - **Repository:** https://github.com/supreme2580/orbitguard
 
@@ -146,21 +149,82 @@ Focused pass based on real frontend testing and product review.
       personal run without wallet → `WALLET_NOT_CONNECTED`, wrong-network connect →
       `WALLET_WRONG_NETWORK`, Testnet connect → live balance read, disconnect.
 
+### Pass 3: Single-source database schema + versioned migrations + clean dev reset (2026-12-19) ✅
+
+- [x] **Duplicated DDL eliminated.** The schema is defined once in `apps/api/src/db/schema.ts`.
+      The hand-written `CREATE TABLE`/`ALTER TABLE` copies in `src/test/setup.ts` and
+      `src/db/push.ts` are deleted (push.ts removed entirely; `.gitignore` no longer hides
+      `apps/api/drizzle/`).
+- [x] **Versioned migrations.** `drizzle-kit generate` (existing devDependency drizzle-kit 0.24.2,
+      drizzle-orm 0.33.0) produces checked-in SQL + journal + snapshots:
+      - `0000_baseline.sql` — generated from the pre-pass-2 schema (the state old databases were
+        built with),
+      - `0001_add_wallet_and_payload_columns.sql` — `payment_wallet`, `payment_wallet_address`,
+        `response_payload`,
+      - `0002_drop_legacy_agent_mode.sql` — drops the obsolete deterministic-mode discriminator.
+- [x] **Migration runner.** `src/db/migrate.ts` applies migrations with Drizzle's own migrator
+      (tracked in `__drizzle_migrations`, never re-applied). `pnpm db:migrate` CLI + automatic
+      tracked check at API startup. `pnpm db:generate` added; `pnpm db:push` removed (root + api
+      scripts); `db:studio` retained.
+- [x] **Safe adoption of pre-migration databases.** Before the first tracked run, an untracked but
+      populated database's normalized structural fingerprint (columns/types/defaults/notnull/PK,
+      foreign keys, uniqueness tuples, named indexes — normalized for representation differences
+      like `DEFAULT 1` vs `DEFAULT true`, inline UNIQUE vs named unique indexes, implicit vs
+      explicit PK NOT NULL, type casing) is compared against the in-memory replay of each migration
+      state. It is stamped as applied ONLY at the deepest exact match; any other state → refusal
+      with diagnostics. Never blind-stamps, never re-runs CREATE TABLE against existing tables.
+- [x] **Obsolete deterministic structures removed.** Audit found `agent_runs.agent_mode` and
+      `reports.agent_mode` were written as the constant `'ai_assisted'` and never branched on —
+      remnants of the deleted deterministic execution mode. Dropped via migration 0002 with all
+      code references removed (schema, agent, reports service, shared types, web types, tests).
+      `policy_version` and payment-audit fields were audited and kept (still in use).
+- [x] **Tests use the same migrations.** `src/test/setup.ts` migrates each file's isolated
+      in-memory database through `migrateDatabase()` and cleans up rows only. New
+      `src/db/migrations.test.ts` (7 tests) proves: fresh-database structure (tables/columns/indexes/
+      FKs, obsolete columns absent), idempotency (second run applies 0, data intact), legacy
+      pass-1 fixture upgrade with full data preservation, pass-2 dev-state upgrade, refusal on
+      unknown schema, no DDL left in setup/push, and test-DB == fresh-DB fingerprint.
+- [x] **Real-database upgrade verified BEFORE any reset** (on a temporary `.backup` copy): all 3
+      migrations adopted/verified, every row count unchanged (17 missions, 26 mission_services,
+      17 approved_recipients, 19 payment_attempts, 15 agent_runs, 251 run_events, 7 reports), and
+      recorded settlement evidence (incl. `46524e87…`/`bff4ff0d…`) intact.
+- [x] **Local dev database reset (user-authorized).** Active DB identified as
+      `apps/api/data/orbitguard.sqlite` (DATABASE_URL from `.env`, local dev only). Backup created
+      OUTSIDE the repo at `~/orbitguard-backups/orbitguard-dev-pre-reset-2026-12-19.sqlite`
+      (integrity-checked, 17 missions readable) and never auto-deleted. Active DB files removed,
+      recreated from scratch with `pnpm db:migrate` (3 applied, 0 rows).
+- [x] **Fresh app state verified.** API + web started against the clean DB: health OK, migration
+      check idempotent (0 applied, 3 tracked), Mission Control empty (0 missions), create → PATCH
+      (same ID) → approve → run works; run without an NVIDIA key fails honestly and persists
+      agent_runs/run_events in the new schema. No old missions, drafts, reports, or activity remain.
+- [x] **Docs updated:** README (Database and migrations section, getting-started, tree), AGENTS.md
+      (Database & Migrations Rules), Architecture.md (current-implementation item 12),
+      DEMO_SCRIPT.md (`pnpm db:migrate`). Historical on-chain evidence in docs untouched.
+
 ## Commands Run
 ```bash
 pnpm install
 pnpm --filter @orbitguard/web add -D @playwright/test@1.66.0
 pnpm --filter @orbitguard/web exec playwright install chromium webkit
 pnpm --filter @orbitguard/web add @stellar/varial-sdk@7.0.0 react-markdown@9
-pnpm db:push                    # idempotent: adds payment_wallet(+address), response_payload columns
+pnpm db:push                    # (Pass 2, historical) idempotent column adds
 pnpm test           # 117/117 mocked tests, no network
 pnpm test:e2e       # 48/48 Playwright tests (3 projections), mocked API + mock wallet, no payments
 pnpm check          # lint + typecheck + test + build → EXIT 0
 pnpm --filter @orbitguard/api dev   # local journey smoke test (read-only; no payments)
+
+# Pass 3
+pnpm db:generate   # drizzle-kit generate → 0000/0001/0002 + journal/snapshots (checked in)
+pnpm db:migrate    # tracked migration run (fresh dev DB: 3 applied)
+pnpm test           # 124/124 mocked tests (97 API incl. 7 migration tests, 9 web, 18 shared)
+pnpm check          # lint + typecheck + test + build → EXIT 0
+pnpm test:e2e       # 48/48
+sqlite3 apps/api/data/orbitguard.sqlite ".backup ~/orbitguard-backups/orbitguard-dev-pre-reset-2026-12-19.sqlite"
 ```
 
 ## Test Results
-- **Unit/integration tests:** 117/117 passing (API 90, web 9, shared 18), fully mocked ✅
+- **Unit/integration tests:** 124/124 passing (API 97 incl. 7 database-migration verification
+  tests, web 9, shared 18), fully mocked ✅
 - **Browser E2E:** 48/48 passing (Chromium, mobile Chrome, mobile Safari) ✅
 - **Lint:** 0 errors all packages ✅
 - **Typecheck:** 0 errors all packages ✅
@@ -190,9 +254,10 @@ pnpm --filter @orbitguard/api dev   # local journey smoke test (read-only; no pa
    never depend on that read (mission budgets govern).
 2. **Hosted Bazaar is multi-network by design upstream** (`stellar:pubnet` listings exist); the
    OrbitGuard adapter filters to `stellar:testnet` and policy rejects any other network pre-sign.
-3. **Schema DDL is duplicated** in `src/db/schema.ts`, `src/test/setup.ts` and `src/db/push.ts`.
-   Generating push/test DDL from the Drizzle schema would remove the hazard (future work, not
-   MVP-blocking).
+3. ~~**Schema DDL is duplicated**~~ — **RESOLVED (Pass 3):** one authoritative Drizzle schema
+   (`src/db/schema.ts`), checked-in generated migrations (`apps/api/drizzle/`), and a tracked
+   migration runner. `push.ts` and the duplicated test DDL are deleted; tests migrate the same way
+   as the app. See the Pass 3 section.
 4. **No live-paid agentic run is claimed yet.** The recorded settlements predate the Nemotron-only
    runtime; current agentic coverage is mocked E2E plus a real Nemotron function-call smoke test.
 5. **Personal-wallet payments are not live-tested.** The signing bridge, network verification, and
@@ -207,7 +272,6 @@ pnpm --filter @orbitguard/api dev   # local journey smoke test (read-only; no pa
    used inference key.
 2. Live-test the personal-wallet signing flow with a funded Testnet wallet and record the evidence.
 3. Record the demo video.
-4. Generate Drizzle push/test DDL from the schema to remove duplicated DDL.
 
 ## Evidence of Hackathon Work
 All code written during the hackathon period. Commit history shows progressive implementation.

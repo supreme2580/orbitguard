@@ -193,7 +193,6 @@ export const agentRuns = sqliteTable('agent_runs', {
   status: text('status').notNull(),
   startedAt: text('started_at').notNull(),
   endedAt: text('ended_at'),
-  agentMode: text('agent_mode').notNull(),
   errorCode: text('error_code'),
 }, (table) => ({
   missionIdx: index('agent_runs_mission_idx').on(table.missionId),
@@ -240,7 +239,6 @@ export const reports = sqliteTable('reports', {
   summary: text('summary').notNull(),
   bodyMarkdown: text('body_markdown').notNull(),
   sources: text('sources').notNull(), // JSON string
-  agentMode: text('agent_mode').notNull(),
   createdAt: text('created_at').notNull(),
 }, (table) => ({
   missionIdx: uniqueIndex('reports_mission_idx').on(table.missionId),

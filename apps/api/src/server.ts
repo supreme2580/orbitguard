@@ -16,7 +16,8 @@ import { servicesRoutes } from './routes/services';
 import { missionsRoutes } from './routes/missions';
 import { activityRoutes } from './routes/activity';
 import { walletRoutes } from './routes/wallet';
-import { checkConnection } from './db';
+import { checkConnection, sqlite } from './db';
+import { migrateDatabase } from './db/migrate';
 
 const app = Fastify({
   logger: config.isDevelopment ? {
@@ -184,6 +185,16 @@ async function start() {
     if (!checkConnection()) {
       throw new Error('Database connection failed');
     }
+
+    // Bring the database to the authoritative schema using the checked-in
+    // Drizzle migrations. Idempotent and tracked: applied migrations never
+    // re-run. A populated database whose schema matches no known migration
+    // state fails startup here rather than silently guessing.
+    const migrationResult = migrateDatabase(sqlite);
+    console.log(
+      `🗄️  Migrations: ${migrationResult.appliedCount} applied, ` +
+        `${migrationResult.stamped.length} adopted, ${migrationResult.totalApplied} total tracked`
+    );
     
     await app.listen({ port: config.apiPort, host: '0.0.0.0' });
     

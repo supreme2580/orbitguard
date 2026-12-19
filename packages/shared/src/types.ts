@@ -345,7 +345,6 @@ export const ReportSchema = z.object({
   summary: z.string(),
   bodyMarkdown: z.string(),
   sources: z.array(ReportSourceSchema),
-  agentMode: z.literal('ai_assisted'),
   createdAt: z.string().datetime({ offset: true }),
 });
 

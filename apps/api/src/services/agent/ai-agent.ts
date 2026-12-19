@@ -105,7 +105,6 @@ export async function executeAiMission(
     missionId,
     status: 'RUNNING',
     startedAt: nowISO(),
-    agentMode: 'ai_assisted',
     errorCode: null,
   });
 
@@ -152,7 +151,6 @@ export async function executeAiMission(
       `AI mission started: ${mission.name}`,
       {
         missionName: mission.name,
-        agentMode: 'ai_assisted',
         paymentWallet,
         ...(walletAddress ? { paymentWalletAddress: walletAddress } : {}),
       }
@@ -890,7 +888,6 @@ async function generateAiReport(
     summary: `AI mission: ${settledAttempts.length} settled, ${deniedAttempts.length} denied`,
     bodyMarkdown: lines.join('\n'),
     sources: JSON.stringify(sources),
-    agentMode: 'ai_assisted',
     createdAt,
   });
 

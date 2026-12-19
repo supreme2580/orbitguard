@@ -250,7 +250,6 @@ function reportFixture(state: MockState) {
       missionId: MISSION_ID_FALLBACK,
       title: 'Lagos city brief',
       summary: 'AI mission: 1 settled, 1 denied',
-      agentMode: 'ai_assisted',
       createdAt: new Date().toISOString(),
       sources: [],
       paymentReceipts: [

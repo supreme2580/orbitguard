@@ -21,7 +21,7 @@ Transaction hashes are real Testnet settlements, verifiable at
 pnpm install
 cp .env.example .env          # then generate a fresh testnet identity:
 pnpm rotate:testnet           # Friendbot XLM + USDC trustline + small XLM→USDC swap
-pnpm db:push
+pnpm db:migrate
 pnpm dev                      # API :4000 + web :5173
 ```
 

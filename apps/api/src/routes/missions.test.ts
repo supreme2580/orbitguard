@@ -186,7 +186,6 @@ describe('Agentic mission routes', () => {
       summary: 'test',
       bodyMarkdown: markdown,
       sources: JSON.stringify([]),
-      agentMode: 'ai_assisted',
       createdAt: nowISO(),
     });
     await db
