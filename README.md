@@ -275,10 +275,15 @@ an API.
 ## How to run
 
 ```bash
-pnpm dev            # API :4000 + frontend :5173
-pnpm build          # production builds (tsc + vite)
-pnpm start          # run built API (node dist/server.js)
+pnpm dev            # API :4000 + frontend :5173 (builds @orbitguard/shared first)
+pnpm build          # production builds (shared → API tsc → web vite)
+pnpm start          # run the built API with plain Node (node dist/src/server.js)
 ```
+
+`packages/shared` compiles to `packages/shared/dist` (CJS + declarations) and is the
+runtime entry for the API — every root script builds it first. If you edit
+`packages/shared/src` while a dev server is running, re-run
+`pnpm --filter @orbitguard/shared build`.
 
 ### Frontend API endpoint
 

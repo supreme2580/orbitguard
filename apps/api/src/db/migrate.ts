@@ -32,14 +32,35 @@ import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { migrate } from 'drizzle-orm/better-sqlite3/migrator';
 import { readMigrationFiles } from 'drizzle-orm/migrator';
-import { readFileSync } from 'fs';
+import { existsSync, readFileSync } from 'fs';
 import { resolve } from 'path';
 import { MIGRATIONS_TABLE, listAppTables, schemaFingerprint } from './schema-fingerprint';
 
 type SqliteDb = InstanceType<typeof Database>;
 
+/**
+ * Locate the checked-in generated migrations (apps/api/drizzle) across both
+ * execution layouts:
+ *  - source (tsx/vitest): __dirname = apps/api/src/db        → ../../drizzle
+ *  - compiled (node):     __dirname = apps/api/dist/src/db   → ../../../drizzle
+ * A cwd-relative candidate covers runners whose cwd is apps/api. The first
+ * candidate containing meta/_journal.json wins; if none exist we return the
+ * source-layout path so the migrator's own clear error surfaces.
+ */
+function resolveMigrationsFolder(): string {
+  const candidates = [
+    resolve(__dirname, '../../drizzle'),
+    resolve(__dirname, '../../../drizzle'),
+    resolve(process.cwd(), 'drizzle'),
+  ];
+  for (const candidate of candidates) {
+    if (existsSync(resolve(candidate, 'meta', '_journal.json'))) return candidate;
+  }
+  return candidates[0]!;
+}
+
 /** Checked-in generated migrations (apps/api/drizzle). */
-export const MIGRATIONS_FOLDER = resolve(__dirname, '../../drizzle');
+export const MIGRATIONS_FOLDER = resolveMigrationsFolder();
 
 /**
  * Byte-identical to the DDL drizzle-orm's SQLite dialect creates, so stamped
