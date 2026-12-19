@@ -358,6 +358,11 @@ describe('evaluatePolicy', () => {
     );
     expect(result.allowed).toBe(false);
     expect(result.denialCode).toBe('MISSION_BUDGET_EXHAUSTED');
+    // Audit metadata: the denied attempt records the seller's quoted amount
+    // and recipient so receipts show what WAS requested. The denial itself is
+    // unchanged — it still happens before signing, with no reservation.
+    expect(result.amountUnits).toBe(500000n);
+    expect(result.payTo).toBe(APPROVED_RECIPIENT);
   });
 
   it('denies when budget is already fully reserved', async () => {

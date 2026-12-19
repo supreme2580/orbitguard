@@ -350,7 +350,16 @@ async function evaluatePolicy(
     toAtomicBigInt(mission.spentUnits) -
     toAtomicBigInt(mission.reservedUnits);
   if (amountUnits > available) {
-    return deny('MISSION_BUDGET_EXHAUSTED', 'Insufficient mission budget');
+    // Metadata only: record the seller's quoted amount and recipient on the
+    // denied audit row so receipts show what WAS requested. The denial still
+    // happens before signing — nothing is reserved and no funds move.
+    return {
+      allowed: false,
+      denialCode: 'MISSION_BUDGET_EXHAUSTED',
+      message: 'Insufficient mission budget',
+      amountUnits,
+      payTo: requirements.payTo,
+    };
   }
 
   // 13. Route/method allowlist — the mission's selected service must cover
