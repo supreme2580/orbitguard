@@ -12,7 +12,7 @@ import { NemotronClient } from '../services/llm/nemotron';
 export async function healthRoutes(app: FastifyInstance) {
   // Health check
   app.get('/api/health', async () => {
-    const dbHealthy = checkConnection();
+    const dbHealthy = await checkConnection();
     // The Rail402 client applies its own request timeout.
     const marketplace = await rail402Provider.health();
 

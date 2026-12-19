@@ -672,14 +672,25 @@ async function reserveBudgetAtomic(
   payTo: string
 ): Promise<boolean> {
   return withTransaction(async (tx) => {
-    const attempt = await tx.query.paymentAttempts.findFirst({
-      where: eq(schema.paymentAttempts.id, paymentAttemptId),
-    });
+    // Row locks make the read-modify-write safe across concurrent Vercel
+    // instances, not just within one process.
+    const [attempt] = await tx
+      .select({ id: schema.paymentAttempts.id, status: schema.paymentAttempts.status })
+      .from(schema.paymentAttempts)
+      .where(eq(schema.paymentAttempts.id, paymentAttemptId))
+      .for('update');
     if (!attempt || attempt.status !== 'QUOTED') return false;
 
-    const mission = await tx.query.missions.findFirst({
-      where: eq(schema.missions.id, missionId),
-    });
+    const [mission] = await tx
+      .select({
+        id: schema.missions.id,
+        totalBudgetUnits: schema.missions.totalBudgetUnits,
+        spentUnits: schema.missions.spentUnits,
+        reservedUnits: schema.missions.reservedUnits,
+      })
+      .from(schema.missions)
+      .where(eq(schema.missions.id, missionId))
+      .for('update');
     if (!mission) return false;
 
     const available =
@@ -695,8 +706,8 @@ async function reserveBudgetAtomic(
       .set({ reservedUnits: mission.reservedUnits + amountNumber })
       .where(eq(schema.missions.id, missionId));
 
-    // The WHERE status='QUOTED' guard is belt-and-braces: the surrounding
-    // BEGIN IMMEDIATE transaction already serialized this check.
+    // The WHERE status='QUOTED' guard is belt-and-braces: the attempt row is
+    // already locked for this transaction.
     await tx
       .update(schema.paymentAttempts)
       .set({
@@ -720,15 +731,23 @@ export async function confirmSettlement(
   chainEvidence?: { confirmed: boolean; successful: boolean; ledger: number } | null
 ): Promise<void> {
   await withTransaction(async (tx) => {
-    const attempt = await tx.query.paymentAttempts.findFirst({
-      where: eq(schema.paymentAttempts.id, paymentAttemptId),
-    });
+    const [attempt] = await tx
+      .select({ id: schema.paymentAttempts.id, status: schema.paymentAttempts.status })
+      .from(schema.paymentAttempts)
+      .where(eq(schema.paymentAttempts.id, paymentAttemptId))
+      .for('update');
     if (!attempt) return;
     if (attempt.status === 'SETTLED') return; // idempotent: never double-consume
 
-    const mission = await tx.query.missions.findFirst({
-      where: eq(schema.missions.id, missionId),
-    });
+    const [mission] = await tx
+      .select({
+        id: schema.missions.id,
+        spentUnits: schema.missions.spentUnits,
+        reservedUnits: schema.missions.reservedUnits,
+      })
+      .from(schema.missions)
+      .where(eq(schema.missions.id, missionId))
+      .for('update');
     if (!mission) return;
 
     await tx
@@ -764,9 +783,15 @@ export async function releaseReservation(
   missionId: string
 ): Promise<void> {
   await withTransaction(async (tx) => {
-    const attempt = await tx.query.paymentAttempts.findFirst({
-      where: eq(schema.paymentAttempts.id, paymentAttemptId),
-    });
+    const [attempt] = await tx
+      .select({
+        id: schema.paymentAttempts.id,
+        status: schema.paymentAttempts.status,
+        amountUnits: schema.paymentAttempts.amountUnits,
+      })
+      .from(schema.paymentAttempts)
+      .where(eq(schema.paymentAttempts.id, paymentAttemptId))
+      .for('update');
     if (!attempt) return;
     // Only these states can hold a reservation without a settled payment.
     if (
@@ -777,9 +802,14 @@ export async function releaseReservation(
       return;
     }
 
-    const mission = await tx.query.missions.findFirst({
-      where: eq(schema.missions.id, missionId),
-    });
+    const [mission] = await tx
+      .select({
+        id: schema.missions.id,
+        reservedUnits: schema.missions.reservedUnits,
+      })
+      .from(schema.missions)
+      .where(eq(schema.missions.id, missionId))
+      .for('update');
     if (mission) {
       await tx
         .update(schema.missions)

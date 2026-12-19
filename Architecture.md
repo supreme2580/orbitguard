@@ -590,7 +590,7 @@ Current variables:
 NODE_ENV=development
 API_PORT=4000
 WEB_ORIGIN=http://localhost:5173
-DATABASE_URL=file:./data/orbitguard.sqlite
+DATABASE_URL=pglite:./data/orbitguard.pglite
 
 # Stellar — TESTNET ONLY
 STELLAR_NETWORK=stellar:testnet

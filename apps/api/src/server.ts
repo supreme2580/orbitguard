@@ -16,7 +16,7 @@ import { servicesRoutes } from './routes/services';
 import { missionsRoutes } from './routes/missions';
 import { activityRoutes } from './routes/activity';
 import { walletRoutes } from './routes/wallet';
-import { checkConnection, sqlite } from './db';
+import { checkConnection, closeDatabase, db } from './db';
 import { migrateDatabase } from './db/migrate';
 
 // Pretty logs are a local-development convenience; pino-pretty is a devDependency
@@ -44,7 +44,7 @@ app.addHook('onSend', async (_request, reply) => {
 async function registerPlugins() {
   // CORS
   await app.register(cors, {
-    origin: config.webOrigin,
+    origin: config.webOrigins,
     credentials: true,
     methods: ['GET', 'POST', 'PATCH', 'DELETE', 'OPTIONS'],
   });
@@ -175,6 +175,7 @@ app.setNotFoundHandler(async (request, reply) => {
 const shutdown = async () => {
   console.log('\n🛑 Shutting down...');
   await app.close();
+  await closeDatabase();
   process.exit(0);
 };
 
@@ -187,7 +188,7 @@ async function start() {
     await registerPlugins();
     
     // Verify database connection
-    if (!checkConnection()) {
+    if (!(await checkConnection())) {
       throw new Error('Database connection failed');
     }
 
@@ -195,7 +196,7 @@ async function start() {
     // Drizzle migrations. Idempotent and tracked: applied migrations never
     // re-run. A populated database whose schema matches no known migration
     // state fails startup here rather than silently guessing.
-    const migrationResult = migrateDatabase(sqlite);
+    const migrationResult = await migrateDatabase(db);
     console.log(
       `🗄️  Migrations: ${migrationResult.appliedCount} applied, ` +
         `${migrationResult.stamped.length} adopted, ${migrationResult.totalApplied} total tracked`
@@ -208,6 +209,10 @@ async function start() {
       : config.isDevelopment
         ? 'development'
         : 'test';
+    const webOrigins = config.webOrigins.join(', ');
+    const webOriginsDisplay = webOrigins.length > 40
+      ? `${webOrigins.slice(0, 37)}...`
+      : webOrigins.padEnd(40);
 
     console.log(`
 ╔══════════════════════════════════════════════════════════════╗
@@ -215,7 +220,7 @@ async function start() {
 ║  ──────────────────────────────────────────────────────────  ║
 ║  Network:     ${config.stellarNetwork.padEnd(40)} ║
 ║  API Port:    ${String(config.apiPort).padEnd(40)} ║
-║  Web Origin:  ${config.webOrigin.padEnd(40)} ║
+║  Web Origins: ${webOriginsDisplay} ║
 ║  Environment: ${environmentName.padEnd(40)} ║
 ╚══════════════════════════════════════════════════════════════╝
     `);

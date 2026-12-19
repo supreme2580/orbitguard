@@ -1,11 +1,11 @@
 import { defineConfig } from 'drizzle-kit';
-import { config } from './src/config';
 
 export default defineConfig({
   schema: './src/db/schema.ts',
   out: './drizzle',
-  dialect: 'sqlite',
+  dialect: 'postgresql',
   dbCredentials: {
-    url: config.databaseUrl,
+    // Generation is offline; this URL is only used by drizzle-kit push/studio.
+    url: process.env.DATABASE_URL ?? 'postgresql://localhost:5432/orbitguard',
   },
 });

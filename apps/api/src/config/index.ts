@@ -32,8 +32,19 @@ const optionalString = z.preprocess(emptyToUndefined, z.string().optional());
 const EnvSchema = z.object({
   NODE_ENV: z.enum(['development', 'production', 'test']).default('development'),
   API_PORT: z.coerce.number().int().positive().default(4000),
-  WEB_ORIGIN: z.string().url().default('http://localhost:5173'),
-  DATABASE_URL: z.string().default('file:./data/orbitguard.sqlite'),
+  // One URL, or a comma-separated list of browser origins allowed by CORS.
+  WEB_ORIGIN: z.preprocess(
+    (value) => {
+      if (typeof value !== 'string') return value;
+      const origins = value.split(',').map((origin) => origin.trim()).filter(Boolean);
+      return origins.length === 1 ? origins[0] : origins;
+    },
+    z.union([z.string().url(), z.array(z.string().url()).min(1)]).default('http://localhost:5173')
+  ),
+  // Local development/tests use PGlite; Vercel/serverless requires a Postgres
+  // (Neon) connection string. A `pglite:` URL is a local file path, never a
+  // serverless fallback.
+  DATABASE_URL: z.string().default('pglite:./data/orbitguard.pglite'),
 
   // Stellar — TESTNET ONLY
   STELLAR_NETWORK: z.literal(STELLAR_TESTNET_NETWORK).default(STELLAR_TESTNET_NETWORK),
@@ -138,7 +149,11 @@ export const config = {
   get isProduction() { return getEnv().NODE_ENV === 'production'; },
   get isTest() { return getEnv().NODE_ENV === 'test'; },
   get apiPort() { return getEnv().API_PORT; },
-  get webOrigin() { return getEnv().WEB_ORIGIN; },
+  get webOrigins(): string[] {
+    const value = getEnv().WEB_ORIGIN;
+    return Array.isArray(value) ? value : [value];
+  },
+  get webOrigin() { return this.webOrigins[0]!; },
   get databaseUrl() { return getEnv().DATABASE_URL; },
   get stellarNetwork() { return getEnv().STELLAR_NETWORK; },
   get stellarSecretKey() { return getEnv().STELLAR_SECRET_KEY || ''; },

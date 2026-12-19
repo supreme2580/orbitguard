@@ -332,6 +332,34 @@ sqlite3 apps/api/data/orbitguard.sqlite ".backup ~/orbitguard-backups/orbitguard
   production environment, structured Pino logs, 3 tracked migrations and no
   `ERR_REQUIRE_ESM`, `pino-pretty`, or database-path warning.
 
+## Pass 6 (2026-12-19): durable Neon Postgres + CORS + duration check
+
+- **Durable database:** provisioned a free Neon Postgres resource (`orbitguard-db`, region
+  `lhr1`) through the Vercel marketplace and connected it to Production and Preview. The API now
+  requires a Postgres `DATABASE_URL` on Vercel; the ephemeral `/tmp` SQLite path is removed.
+- **One schema, two PostgreSQL runtimes:** `apps/api/src/db/schema.ts` is now Drizzle
+  `pg-core`. Production uses `@neondatabase/serverless`; local development and tests use
+  `@electric-sql/pglite` (in-memory for tests, `./data/orbitguard.pglite` locally). The old
+  better-sqlite3 dependency and SQLite migration history are gone; migrations were regenerated
+  for PostgreSQL (`drizzle/0000_peaceful_violations.sql`).
+- **Atomicity moved into PostgreSQL:** budget reservation, settlement and reservation release now
+  take row locks (`SELECT ... FOR UPDATE`) inside real transactions instead of relying on a
+  process-wide SQLite transaction queue. Mission claiming remains a conditional `UPDATE ... WHERE
+  status='APPROVED'`. Transient serialization/deadlock errors are retried a bounded number of times.
+- **Migration safety:** tracked migrations live in `drizzle.__drizzle_migrations`. A populated
+  database without that bookkeeping is refused instead of stamped. Migration tests prove fresh,
+  idempotent, refused-untracked and test-database-identical behavior.
+- **CORS:** `WEB_ORIGIN` now accepts a comma-separated allowlist. Production currently allows
+  `http://localhost:5173`, `https://orbitguard-theta.vercel.app` and the deployment URL provided
+  by the user; add the frontend's real origin when it is deployed.
+- **Function duration:** the deployed Fastify function runs with `maxDuration: 300`, which is
+  already the default and maximum for the current Vercel plan. A `functions` override for the
+  zero-config Fastify entrypoint is not supported by the builder, so no redundant config was kept.
+  Longer missions would need a plan upgrade or an async/background job design.
+- **Verification:** `pnpm check` green (134 unit tests, lint, typecheck, build);
+  `pnpm test:e2e` 48/48. Local `vercel build` produces a `nodejs24.x` function containing the
+  Neon driver, PGlite, Drizzle and the checked-in PostgreSQL migrations.
+
 ## Evidence of Hackathon Work
 All code written during the hackathon period. Commit history shows progressive implementation.
 Repository: https://github.com/supreme2580/orbitguard

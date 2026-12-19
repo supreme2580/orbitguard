@@ -4,29 +4,22 @@
  * Proves the single-source-of-truth schema architecture:
  *  - a fresh database reaches the authoritative schema via checked-in migrations,
  *  - migrations are idempotent (tracked, never re-applied),
- *  - legacy databases created by the old hand-written push.ts script upgrade
- *    safely and WITHOUT losing records (adoption only after verified match),
- *  - an unknown schema state is refused, never guessed,
+ *  - an untracked but populated database is refused, never stamped,
  *  - no duplicated schema DDL remains in test setup or push scripts,
- *  - the test database itself is migration-identical to a fresh one.
+ *  - the running test database is migration-identical to a fresh one.
  */
 
 import { describe, expect, it } from 'vitest';
-import Database from 'better-sqlite3';
+import { PGlite } from '@electric-sql/pglite';
+import { drizzle as drizzlePglite } from 'drizzle-orm/pglite';
+import { sql } from 'drizzle-orm';
 import { existsSync, readFileSync } from 'fs';
 import { resolve } from 'path';
-import { migrateDatabase, MIGRATIONS_FOLDER } from './migrate';
-import { MIGRATIONS_TABLE, listAppTables, schemaFingerprint } from './schema-fingerprint';
-// The shared test database, already migrated by src/test/setup.ts through the
-// exact same mechanism the application uses.
-import { sqlite } from '../db';
+import * as schema from './schema';
+import { migrateDatabase, MIGRATIONS_FOLDER, MIGRATIONS_SCHEMA, MIGRATIONS_TABLE } from './migrate';
+import { db as sharedDb, type OrbitGuardDb } from './index';
 
-type SqliteDb = InstanceType<typeof Database>;
-
-const LEGACY_FIXTURE = readFileSync(
-  resolve(__dirname, '../test/fixtures/legacy-schema-pass1.sql'),
-  'utf8'
-);
+type Row = Record<string, unknown>;
 
 const EXPECTED_TABLES = [
   'agent_runs',
@@ -39,141 +32,250 @@ const EXPECTED_TABLES = [
   'run_events',
 ];
 
-/** The three columns the live dev database gained via legacy ALTER statements. */
-const PASS2_ALTERS = [
-  `ALTER TABLE missions ADD COLUMN payment_wallet TEXT NOT NULL DEFAULT 'demo'`,
-  `ALTER TABLE missions ADD COLUMN payment_wallet_address TEXT`,
-  `ALTER TABLE payment_attempts ADD COLUMN response_payload TEXT`,
-];
-
-function freshMigratedDatabase(): SqliteDb {
-  const db = new Database(':memory:');
-  db.pragma('foreign_keys = ON');
-  const result = migrateDatabase(db);
-  expect(result.appliedCount).toBe(3);
-  expect(result.stamped).toEqual([]);
-  return db;
-}
-
-function columnNames(db: SqliteDb, table: string): string[] {
-  return (db.prepare(`PRAGMA table_info("${table}")`).all() as Array<{ name: string }>).map(
-    (c) => c.name
-  );
-}
-
-function indexNames(db: SqliteDb): string[] {
-  return (
-    db
-      .prepare(`SELECT name FROM sqlite_master WHERE type = 'index' AND name NOT LIKE 'sqlite_autoindex%'`)
-      .all() as Array<{ name: string }>
-  ).map((i) => i.name);
-}
-
-/**
- * Seed representative records. `legacy` inserts against the pre-migration
- * (pass-1) shape, including the obsolete agent_mode columns; otherwise the
- * post-migration authoritative shape is used.
- */
-function seedRecords(db: SqliteDb, legacy = false): void {
-  db.prepare(
-    `INSERT INTO missions (id, name, goal, status, total_budget_units, max_per_request_units,
-       spent_units, reserved_units, max_purchases, allow_settled_listings, expires_at, created_at, policy_version)
-     VALUES ('m1', 'Legacy mission', 'Legacy goal', 'COMPLETED', 100000, 100000, 10000, 0, 10, 0,
-       '2026-12-16T00:00:00.000Z', '2026-12-16T00:00:00.000Z', 1)`
-  ).run();
-  db.prepare(
-    `INSERT INTO payment_attempts (id, mission_id, request_id, provider_origin, service_key, http_method,
-       route, resource_url, amount_units, asset_contract, network, scheme, pay_to_public_address, status,
-       transaction_hash, chain_verified, created_at, updated_at)
-     VALUES ('p1', 'm1', 'r1', 'https://demo.rail402.dev', 'weather', 'GET', '/weather',
-       'https://demo.rail402.dev/weather', 10000, 'CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA',
-       'stellar:testnet', 'exact', 'GBSVTVRQ4AEFRNGH2MIOOWZSAVLZKOKNKI4UAGSMBZSNRP4I3FL3ELYP', 'SETTLED',
-       'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', 1,
-       '2026-12-16T00:00:01.000Z', '2026-12-16T00:00:02.000Z')`
-  ).run();
-  if (legacy) {
-    db.prepare(
-      `INSERT INTO reports (id, mission_id, title, summary, body_markdown, sources, agent_mode, created_at)
-       VALUES ('rep1', 'm1', 'Legacy report', 'legacy summary', '# Legacy\n\nbody', '[]', 'ai_assisted',
-         '2026-12-16T00:00:03.000Z')`
-    ).run();
-    db.prepare(
-      `INSERT INTO agent_runs (id, mission_id, status, started_at, ended_at, agent_mode, error_code)
-       VALUES ('run1', 'm1', 'COMPLETED', '2026-12-16T00:00:00.000Z', '2026-12-16T00:00:04.000Z',
-         'ai_assisted', NULL)`
-    ).run();
-  } else {
-    db.prepare(
-      `INSERT INTO reports (id, mission_id, title, summary, body_markdown, sources, created_at)
-       VALUES ('rep1', 'm1', 'Legacy report', 'legacy summary', '# Legacy\n\nbody', '[]',
-         '2026-12-16T00:00:03.000Z')`
-    ).run();
-    db.prepare(
-      `INSERT INTO agent_runs (id, mission_id, status, started_at, ended_at, error_code)
-       VALUES ('run1', 'm1', 'COMPLETED', '2026-12-16T00:00:00.000Z', '2026-12-16T00:00:04.000Z', NULL)`
-    ).run();
+async function queryRows(client: PGlite, statement: string, params: unknown[] = []): Promise<Row[]> {
+  const result = (await client.query(statement, params)) as unknown;
+  if (Array.isArray(result)) return result as Row[];
+  if (result && typeof result === 'object' && Array.isArray((result as { rows?: unknown }).rows)) {
+    return (result as { rows: Row[] }).rows;
   }
-  db.prepare(
-    `INSERT INTO run_events (id, mission_id, run_id, payment_attempt_id, event_type, status, message, metadata, created_at)
-     VALUES ('e1', 'm1', 'run1', 'p1', 'PAYMENT_SETTLED', 'SETTLED', 'legacy event', NULL,
-       '2026-12-16T00:00:02.000Z')`
-  ).run();
+  return [];
 }
 
-function assertLegacyDataSurvives(db: SqliteDb): void {
-  const mission = db.prepare(`SELECT * FROM missions WHERE id = 'm1'`).get() as Record<
-    string,
-    unknown
-  >;
-  expect(mission).toBeTruthy();
-  expect(mission['name']).toBe('Legacy mission');
-  expect(mission['status']).toBe('COMPLETED');
-  expect(mission['total_budget_units']).toBe(100000);
+async function dbQueryRows(database: OrbitGuardDb, statement: string): Promise<Row[]> {
+  const result = (await database.execute(sql.raw(statement))) as unknown;
+  if (Array.isArray(result)) return result as Row[];
+  if (result && typeof result === 'object' && Array.isArray((result as { rows?: unknown }).rows)) {
+    return (result as { rows: Row[] }).rows;
+  }
+  return [];
+}
 
-  const attempt = db
-    .prepare(`SELECT * FROM payment_attempts WHERE id = 'p1'`)
-    .get() as Record<string, unknown>;
+async function columnNames(client: PGlite, table: string): Promise<string[]> {
+  const rows = await queryRows(
+    client,
+    `SELECT column_name AS name
+       FROM information_schema.columns
+      WHERE table_schema = 'public' AND table_name = $1
+      ORDER BY ordinal_position`,
+    [table]
+  );
+  return rows.map((row) => String(row['name']));
+}
+
+async function indexNames(client: PGlite): Promise<string[]> {
+  const rows = await queryRows(
+    client,
+    `SELECT indexname AS name FROM pg_indexes WHERE schemaname = 'public' ORDER BY indexname`
+  );
+  return rows.map((row) => String(row['name']));
+}
+
+async function foreignKeys(client: PGlite, table: string): Promise<string[]> {
+  const rows = await queryRows(
+    client,
+    `SELECT ccu.table_name AS table
+       FROM information_schema.table_constraints tc
+       JOIN information_schema.key_column_usage kcu
+         ON tc.constraint_name = kcu.constraint_name
+       JOIN information_schema.constraint_column_usage ccu
+         ON ccu.constraint_name = tc.constraint_name
+      WHERE tc.constraint_type = 'FOREIGN KEY'
+        AND tc.table_schema = 'public'
+        AND tc.table_name = $1
+      ORDER BY ccu.table_name`,
+    [table]
+  );
+  return rows.map((row) => String(row['table']));
+}
+
+async function tableNames(client: PGlite): Promise<string[]> {
+  const rows = await queryRows(
+    client,
+    `SELECT table_name AS name
+       FROM information_schema.tables
+      WHERE table_schema = 'public' AND table_type = 'BASE TABLE'
+      ORDER BY table_name`
+  );
+  return rows.map((row) => String(row['name']));
+}
+
+async function structuralFingerprint(client: PGlite): Promise<string> {
+  const tables = await tableNames(client);
+  const fingerprint: Record<string, unknown> = {};
+  for (const table of tables) {
+    fingerprint[table] = {
+      columns: await columnNames(client, table),
+      foreignKeys: await foreignKeys(client, table),
+    };
+  }
+  return JSON.stringify({ tables: fingerprint, indexes: await indexNames(client) });
+}
+
+async function structuralFingerprintFromDb(database: OrbitGuardDb): Promise<string> {
+  const tables = (await dbQueryRows(
+    database,
+    `SELECT table_name AS name FROM information_schema.tables WHERE table_schema = 'public' AND table_type = 'BASE TABLE' ORDER BY table_name`
+  )).map((row) => String(row['name']));
+
+  const fingerprint: Record<string, unknown> = {};
+  for (const table of tables) {
+    const columns = (await dbQueryRows(
+      database,
+      `SELECT column_name AS name FROM information_schema.columns WHERE table_schema = 'public' AND table_name = '${table}' ORDER BY ordinal_position`
+    )).map((row) => String(row['name']));
+    const foreignKeys = (await dbQueryRows(
+      database,
+      `SELECT ccu.table_name AS table
+         FROM information_schema.table_constraints tc
+         JOIN information_schema.key_column_usage kcu ON tc.constraint_name = kcu.constraint_name
+         JOIN information_schema.constraint_column_usage ccu ON ccu.constraint_name = tc.constraint_name
+        WHERE tc.constraint_type = 'FOREIGN KEY' AND tc.table_schema = 'public' AND tc.table_name = '${table}'
+        ORDER BY ccu.table_name`
+    )).map((row) => String(row['table']));
+    fingerprint[table] = { columns, foreignKeys };
+  }
+
+  const indexes = (await dbQueryRows(
+    database,
+    `SELECT indexname AS name FROM pg_indexes WHERE schemaname = 'public' ORDER BY indexname`
+  )).map((row) => String(row['name']));
+
+  return JSON.stringify({ tables: fingerprint, indexes });
+}
+
+async function freshMigratedDatabase(): Promise<{ client: PGlite; database: OrbitGuardDb }> {
+  const client = new PGlite();
+  const database = drizzlePglite(client, { schema }) as unknown as OrbitGuardDb;
+  const result = await migrateDatabase(database);
+  expect(result.appliedCount).toBe(1);
+  expect(result.stamped).toEqual([]);
+  expect(result.totalApplied).toBe(1);
+  return { client, database };
+}
+
+async function seedRecords(database: OrbitGuardDb): Promise<void> {
+  await database.insert(schema.missions).values({
+    id: 'm1',
+    name: 'Migration mission',
+    goal: 'Migration goal',
+    status: 'COMPLETED',
+    totalBudgetUnits: 100000,
+    maxPerRequestUnits: 100000,
+    spentUnits: 10000,
+    reservedUnits: 0,
+    maxPurchases: 10,
+    allowSettledListings: false,
+    expiresAt: '2026-12-16T00:00:00.000Z',
+    createdAt: '2026-12-16T00:00:00.000Z',
+    approvedAt: '2026-12-16T00:00:00.000Z',
+    startedAt: '2026-12-16T00:00:00.000Z',
+    completedAt: '2026-12-16T00:00:04.000Z',
+    policyVersion: 1,
+    reportId: 'rep1',
+    paymentWallet: 'demo',
+    paymentWalletAddress: null,
+  });
+
+  await database.insert(schema.paymentAttempts).values({
+    id: 'p1',
+    missionId: 'm1',
+    requestId: 'r1',
+    providerOrigin: 'https://demo.rail402.dev',
+    serviceKey: 'weather',
+    httpMethod: 'GET',
+    route: '/weather',
+    resourceUrl: 'https://demo.rail402.dev/weather',
+    amountUnits: 10000,
+    assetContract: 'CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA',
+    network: 'stellar:testnet',
+    scheme: 'exact',
+    payToPublicAddress: 'GBSVTVRQ4AEFRNGH2MIOOWZSAVLZKOKNKI4UAGSMBZSNRP4I3FL3ELYP',
+    status: 'SETTLED',
+    denialCode: null,
+    paymentResponseHeader: null,
+    transactionHash: 'a'.repeat(64),
+    chainVerified: true,
+    chainLedger: 1,
+    providerResponseDigest: null,
+    responsePayload: null,
+    createdAt: '2026-12-16T00:00:01.000Z',
+    updatedAt: '2026-12-16T00:00:02.000Z',
+  });
+
+  await database.insert(schema.reports).values({
+    id: 'rep1',
+    missionId: 'm1',
+    title: 'Migration report',
+    summary: 'summary',
+    bodyMarkdown: '# Migration\n\nbody',
+    sources: '[]',
+    createdAt: '2026-12-16T00:00:03.000Z',
+  });
+
+  await database.insert(schema.agentRuns).values({
+    id: 'run1',
+    missionId: 'm1',
+    status: 'COMPLETED',
+    startedAt: '2026-12-16T00:00:00.000Z',
+    endedAt: '2026-12-16T00:00:04.000Z',
+    errorCode: null,
+  });
+
+  await database.insert(schema.runEvents).values({
+    id: 'e1',
+    missionId: 'm1',
+    runId: 'run1',
+    paymentAttemptId: 'p1',
+    eventType: 'PAYMENT_SETTLED',
+    status: 'SETTLED',
+    message: 'migration event',
+    metadata: null,
+    createdAt: '2026-12-16T00:00:02.000Z',
+  });
+}
+
+function firstRow(rows: Row[], label: string): Row {
+  const row = rows[0];
+  if (!row) throw new Error(`missing row: ${label}`);
+  return row;
+}
+
+async function assertSeededDataSurvives(client: PGlite): Promise<void> {
+  const mission = firstRow(await queryRows(client, `SELECT * FROM missions WHERE id = 'm1'`), 'mission');
+  expect(mission['name']).toBe('Migration mission');
+  expect(mission['status']).toBe('COMPLETED');
+  expect(Number(mission['total_budget_units'])).toBe(100000);
+
+  const attempt = firstRow(await queryRows(client, `SELECT * FROM payment_attempts WHERE id = 'p1'`), 'attempt');
   expect(attempt['status']).toBe('SETTLED');
   expect(attempt['transaction_hash']).toBe('a'.repeat(64));
-  expect(attempt['amount_units']).toBe(10000);
+  expect(Number(attempt['amount_units'])).toBe(10000);
 
-  const report = db.prepare(`SELECT * FROM reports WHERE id = 'rep1'`).get() as Record<
-    string,
-    unknown
-  >;
-  expect(report['title']).toBe('Legacy report');
-  expect(String(report['body_markdown'])).toContain('# Legacy');
+  const report = firstRow(await queryRows(client, `SELECT * FROM reports WHERE id = 'rep1'`), 'report');
+  expect(report['title']).toBe('Migration report');
+  expect(String(report['body_markdown'])).toContain('# Migration');
 
-  const run = db.prepare(`SELECT * FROM agent_runs WHERE id = 'run1'`).get() as Record<
-    string,
-    unknown
-  >;
+  const run = firstRow(await queryRows(client, `SELECT * FROM agent_runs WHERE id = 'run1'`), 'run');
   expect(run['status']).toBe('COMPLETED');
 
-  const event = db.prepare(`SELECT * FROM run_events WHERE id = 'e1'`).get() as Record<
-    string,
-    unknown
-  >;
+  const event = firstRow(await queryRows(client, `SELECT * FROM run_events WHERE id = 'e1'`), 'event');
   expect(event['event_type']).toBe('PAYMENT_SETTLED');
 }
 
 describe('database migrations (single source of truth)', () => {
-  it('fresh database: creates every application table with the authoritative structure', () => {
-    const db = freshMigratedDatabase();
+  it('fresh database: creates every application table with the authoritative structure', async () => {
+    const { client } = await freshMigratedDatabase();
 
-    expect(listAppTables(db).sort()).toEqual(EXPECTED_TABLES);
+    const tables = await tableNames(client);
+    expect(tables.filter((table) => table !== MIGRATIONS_TABLE).sort()).toEqual(EXPECTED_TABLES);
 
     // Pass-2 columns exist.
-    expect(columnNames(db, 'missions')).toContain('payment_wallet');
-    expect(columnNames(db, 'missions')).toContain('payment_wallet_address');
-    expect(columnNames(db, 'payment_attempts')).toContain('response_payload');
-
-    // Obsolete deterministic-workflow columns are gone.
-    expect(columnNames(db, 'agent_runs')).not.toContain('agent_mode');
-    expect(columnNames(db, 'reports')).not.toContain('agent_mode');
+    expect(await columnNames(client, 'missions')).toContain('payment_wallet');
+    expect(await columnNames(client, 'missions')).toContain('payment_wallet_address');
+    expect(await columnNames(client, 'payment_attempts')).toContain('response_payload');
 
     // Named indexes from the Drizzle schema exist.
-    const indexes = indexNames(db);
+    const indexes = await indexNames(client);
     for (const name of [
       'missions_status_idx',
       'missions_created_at_idx',
@@ -193,109 +295,50 @@ describe('database migrations (single source of truth)', () => {
     }
 
     // Foreign keys are intact.
-    const fks = db.prepare(`PRAGMA foreign_key_list("payment_attempts")`).all() as Array<{
-      table: string;
-    }>;
-    expect(fks.map((f) => f.table)).toContain('missions');
-    const runEventFks = db.prepare(`PRAGMA foreign_key_list("run_events")`).all() as Array<{
-      table: string;
-    }>;
-    expect(runEventFks.map((f) => f.table)).toEqual(
+    expect(await foreignKeys(client, 'payment_attempts')).toContain('missions');
+    expect(await foreignKeys(client, 'run_events')).toEqual(
       expect.arrayContaining(['missions', 'agent_runs', 'payment_attempts'])
     );
-    db.close();
+    await client.close();
   });
 
-  it('applying migrations twice does not duplicate or corrupt anything', () => {
-    const db = new Database(':memory:');
-    db.pragma('foreign_keys = ON');
-
-    const first = migrateDatabase(db);
-    expect(first.appliedCount).toBe(3);
-    expect(first.totalApplied).toBe(3);
+  it('applying migrations twice does not duplicate or corrupt anything', async () => {
+    const { client, database } = await freshMigratedDatabase();
 
     // Seed data, then re-run the full migration process.
-    seedRecords(db);
-    const fingerprintBefore = schemaFingerprint(db);
+    await seedRecords(database);
+    const fingerprintBefore = await structuralFingerprint(client);
 
-    const second = migrateDatabase(db);
+    const second = await migrateDatabase(database);
     expect(second.appliedCount).toBe(0);
     expect(second.stamped).toEqual([]);
-    expect(second.totalApplied).toBe(3);
-    expect(schemaFingerprint(db)).toBe(fingerprintBefore);
+    expect(second.totalApplied).toBe(1);
+    expect(await structuralFingerprint(client)).toBe(fingerprintBefore);
 
-    const tracked = db
-      .prepare(`SELECT COUNT(*) AS count FROM "${MIGRATIONS_TABLE}"`)
-      .get() as { count: number };
-    expect(tracked.count).toBe(3);
+    const tracked = await queryRows(
+      client,
+      `SELECT COUNT(*)::int AS count FROM "${MIGRATIONS_SCHEMA}"."${MIGRATIONS_TABLE}"`
+    );
+    expect(Number(tracked[0]?.count)).toBe(1);
 
-    assertLegacyDataSurvives(db);
-    db.close();
+    await assertSeededDataSurvives(client);
+    await client.close();
   });
 
-  it('upgrades a legacy pass-1 database (old push.ts DDL) without losing data', () => {
-    const db = new Database(':memory:');
-    db.pragma('foreign_keys = ON');
-    db.exec(LEGACY_FIXTURE);
-    seedRecords(db, true);
+  it('refuses an untracked populated database instead of stamping it', async () => {
+    const client = new PGlite();
+    await client.query(`CREATE TABLE missions (id TEXT PRIMARY KEY, name TEXT NOT NULL)`);
 
-    const result = migrateDatabase(db);
-    // The legacy schema matches the baseline exactly: adopt it, apply the rest.
-    expect(result.stamped).toEqual(['0000_baseline']);
-    expect(result.appliedCount).toBe(2);
-    expect(result.totalApplied).toBe(3);
+    const database = drizzlePglite(client, { schema }) as unknown as OrbitGuardDb;
+    await expect(migrateDatabase(database)).rejects.toThrow(/Migration refused/i);
 
-    assertLegacyDataSurvives(db);
-
-    // Final schema is identical to a freshly migrated database.
-    expect(schemaFingerprint(db)).toBe(schemaFingerprint(freshMigratedDatabase()));
-    expect(columnNames(db, 'agent_runs')).not.toContain('agent_mode');
-    expect(columnNames(db, 'reports')).not.toContain('agent_mode');
-    db.close();
-  });
-
-  it('upgrades a pass-2 development database (legacy DDL + ALTERed columns)', () => {
-    const db = new Database(':memory:');
-    db.pragma('foreign_keys = ON');
-    db.exec(LEGACY_FIXTURE);
-    for (const alter of PASS2_ALTERS) db.exec(alter);
-    seedRecords(db, true);
-    // Give the dev-shaped database the pass-2 column values, like the live one.
-    db.exec(`UPDATE missions SET payment_wallet = 'demo' WHERE id = 'm1'`);
-
-    const result = migrateDatabase(db);
-    expect(result.stamped).toEqual([
-      '0000_baseline',
-      '0001_add_wallet_and_payload_columns',
-    ]);
-    expect(result.appliedCount).toBe(1);
-    expect(result.totalApplied).toBe(3);
-
-    assertLegacyDataSurvives(db);
-    const mission = db.prepare(`SELECT payment_wallet FROM missions WHERE id = 'm1'`).get() as {
-      payment_wallet: string;
-    };
-    expect(mission.payment_wallet).toBe('demo');
-    expect(schemaFingerprint(db)).toBe(schemaFingerprint(freshMigratedDatabase()));
-    db.close();
-  });
-
-  it('refuses to adopt a database whose schema matches no known migration state', () => {
-    const db = new Database(':memory:');
-    db.pragma('foreign_keys = ON');
-    db.exec(LEGACY_FIXTURE);
-    // An unexplained drift: no migration produced this column.
-    db.exec(`ALTER TABLE missions ADD COLUMN mystery_column TEXT`);
-
-    expect(() => migrateDatabase(db)).toThrow(/does not match any known migration state/i);
-    // Nothing was stamped or modified by the refused run.
-    const tracked = db
-      .prepare(
-        `SELECT name FROM sqlite_master WHERE type = 'table' AND name = '${MIGRATIONS_TABLE}'`
-      )
-      .get();
-    expect(tracked).toBeUndefined();
-    db.close();
+    const tracked = await queryRows(
+      client,
+      `SELECT table_name AS name FROM information_schema.tables WHERE table_schema = $1 AND table_name = $2`,
+      [MIGRATIONS_SCHEMA, MIGRATIONS_TABLE]
+    );
+    expect(tracked).toHaveLength(0);
+    await client.close();
   });
 
   it('keeps schema DDL out of test setup and removes the legacy push script', () => {
@@ -310,9 +353,13 @@ describe('database migrations (single source of truth)', () => {
     expect(existsSync(resolve(MIGRATIONS_FOLDER, 'meta', '_journal.json'))).toBe(true);
   });
 
-  it('the running test database is migration-identical to a freshly migrated database', () => {
+  it('the running test database is migration-identical to a freshly migrated database', async () => {
     // This file runs under src/test/setup.ts, which migrated the shared
     // in-memory database through the exact same mechanism as the application.
-    expect(schemaFingerprint(sqlite)).toBe(schemaFingerprint(freshMigratedDatabase()));
+    const fresh = await freshMigratedDatabase();
+    expect(await structuralFingerprintFromDb(sharedDb)).toBe(
+      await structuralFingerprintFromDb(fresh.database)
+    );
+    await fresh.client.close();
   });
 });

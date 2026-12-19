@@ -3,10 +3,10 @@
  *
  * Tests run against the SAME checked-in Drizzle migrations as the application.
  * No schema DDL is maintained here: each test file gets a fresh isolated
- * in-memory SQLite database (see src/db/index.ts), which is migrated once at
- * load time through `migrateDatabase()` — the identical mechanism the API
- * server and `pnpm db:migrate` use. A test can therefore never pass because a
- * hand-duplicated schema drifted from the real one.
+ * in-memory PGlite PostgreSQL instance (see src/db/index.ts), which is migrated
+ * once at load time through `migrateDatabase()` — the identical mechanism the
+ * API server and `pnpm db:migrate` use. A test can therefore never pass because
+ * a hand-duplicated schema drifted from the real one.
  *
  * Test fixtures and seed data remain in test-specific files; only data
  * cleanup (never schema) happens here.
@@ -19,12 +19,15 @@ import { resolve } from 'path';
 const workspaceRoot = resolve(__filename, '..', '..', '..', '..', '..');
 loadEnv({ path: resolve(workspaceRoot, '.env') });
 
-import { beforeEach, afterEach } from 'vitest';
-import { sqlite } from '../db';
+import { beforeAll, beforeEach, afterEach } from 'vitest';
+import { sql } from 'drizzle-orm';
+import { db } from '../db';
 import { migrateDatabase } from '../db/migrate';
 
 // Apply the authoritative migrations to this file's isolated in-memory database.
-migrateDatabase(sqlite);
+beforeAll(async () => {
+  await migrateDatabase(db);
+});
 
 /**
  * Data cleanup only — child tables first so foreign keys stay satisfied.
@@ -42,18 +45,16 @@ const TABLES = [
   'missions',
 ];
 
-function clearAllData(): void {
-  sqlite.pragma('foreign_keys = OFF');
+async function clearAllData(): Promise<void> {
   for (const table of TABLES) {
-    sqlite.exec(`DELETE FROM ${table};`);
+    await db.execute(sql.raw(`DELETE FROM ${table};`));
   }
-  sqlite.pragma('foreign_keys = ON');
 }
 
-beforeEach(() => {
-  clearAllData();
+beforeEach(async () => {
+  await clearAllData();
 });
 
-afterEach(() => {
-  clearAllData();
+afterEach(async () => {
+  await clearAllData();
 });

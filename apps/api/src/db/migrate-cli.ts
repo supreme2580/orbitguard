@@ -2,43 +2,40 @@
  * Database Migration CLI
  *
  * Applies the checked-in Drizzle migrations in `apps/api/drizzle/` to the
- * configured SQLite database (DATABASE_URL, default file:./data/orbitguard.sqlite).
+ * configured database (DATABASE_URL). Local development defaults to a PGlite
+ * file; Vercel/serverless requires a Neon Postgres connection string.
  *
  * Run with: pnpm db:migrate
  *
  * Safe to run repeatedly: applied migrations are tracked in
- * `__drizzle_migrations` and never re-executed. Pre-migration databases
- * created by the historical push.ts script are adopted only after their
- * schema is verified to match a known migration state exactly.
+ * `__drizzle_migrations` and never re-executed.
  */
 
 import '../scripts/load-env';
 
-import Database from 'better-sqlite3';
-import { mkdirSync } from 'fs';
-import { dirname, resolve } from 'path';
 import { config } from '../config';
+import { db, closeDatabase } from './index';
 import { migrateDatabase } from './migrate';
 
-const dbPath =
-  config.databaseUrl.replace('file:', '') || resolve(__dirname, '../../data/orbitguard.sqlite');
+const databaseUrl = config.databaseUrl;
+const isPostgresUrl = /^postgres(ql)?:\/\//i.test(databaseUrl);
 
-mkdirSync(dirname(dbPath), { recursive: true });
-
-const db: InstanceType<typeof Database> = new Database(dbPath);
-db.pragma('journal_mode = WAL');
-db.pragma('foreign_keys = ON');
-db.pragma('busy_timeout = 5000');
-
-try {
-  const result = migrateDatabase(db);
-  console.log('🗄️  Migrations complete');
-  if (result.stamped.length > 0) {
-    console.log(`   adopted (verified, not re-executed): ${result.stamped.join(', ')}`);
+async function main(): Promise<void> {
+  try {
+    const result = await migrateDatabase(db);
+    console.log('🗄️  Migrations complete');
+    if (result.stamped.length > 0) {
+      console.log(`   adopted (verified, not re-executed): ${result.stamped.join(', ')}`);
+    }
+    console.log(`   applied now: ${result.appliedCount}`);
+    console.log(`   total tracked: ${result.totalApplied}`);
+    console.log(`   database: ${isPostgresUrl ? 'Postgres (Neon)' : databaseUrl}`);
+  } finally {
+    await closeDatabase();
   }
-  console.log(`   applied now: ${result.appliedCount}`);
-  console.log(`   total tracked: ${result.totalApplied}`);
-  console.log(`   database: ${dbPath}`);
-} finally {
-  db.close();
 }
+
+main().catch((error) => {
+  console.error('❌ Migration failed:', error instanceof Error ? error.message : error);
+  process.exitCode = 1;
+});

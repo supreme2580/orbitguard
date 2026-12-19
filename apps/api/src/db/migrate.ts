@@ -7,36 +7,24 @@
  * Drizzle's own migrator, which tracks applied versions in the
  * `__drizzle_migrations` table and never re-applies completed migrations.
  *
- * Safe adoption of pre-migration databases
- * ----------------------------------------
- * Databases created by the historical hand-written push.ts script have real
- * application tables but no `__drizzle_migrations` bookkeeping. Blindly
- * re-running CREATE TABLE against them would fail (or worse, silently skip),
- * and blindly stamping them as applied could corrupt data. Instead, before
- * the first tracked run we verify the existing schema structurally:
- *
- *   1. Build, in memory, the schema state after each migration (0..N-1) by
- *      replaying the generated SQL.
- *   2. Compare the existing database's normalized structural fingerprint
- *      (see schema-fingerprint.ts) against each state.
- *   3. If the existing schema exactly equals the state after migration k,
- *      stamp migrations 0..k as applied and let the runner execute k+1..N-1.
- *   4. If it matches no known state, REFUSE to migrate and throw with
- *      diagnostics. We never guess.
- *
- * An empty database (no application tables) skips adoption entirely and is
- * migrated from scratch.
+ * The PostgreSQL migration history starts with the Neon port. A database that
+ * already contains application tables but no `__drizzle_migrations` bookkeeping
+ * is NOT blindly stamped: Drizzle's migrator attempts the checked-in DDL and
+ * fails loudly, which is the safe refusal behaviour for an unknown schema.
  */
 
-import Database from 'better-sqlite3';
-import { drizzle } from 'drizzle-orm/better-sqlite3';
-import { migrate } from 'drizzle-orm/better-sqlite3/migrator';
-import { readMigrationFiles } from 'drizzle-orm/migrator';
-import { existsSync, readFileSync } from 'fs';
+import { migrate as migrateNeon } from 'drizzle-orm/neon-serverless/migrator';
+import { migrate as migratePglite } from 'drizzle-orm/pglite/migrator';
+import type { NeonDatabase } from 'drizzle-orm/neon-serverless/driver';
+import type { PgliteDatabase } from 'drizzle-orm/pglite/driver';
+import { sql } from 'drizzle-orm';
+import { existsSync } from 'fs';
 import { resolve } from 'path';
-import { MIGRATIONS_TABLE, listAppTables, schemaFingerprint } from './schema-fingerprint';
+import type * as schema from './schema';
+import { getDatabaseKind, type OrbitGuardDb } from './index';
 
-type SqliteDb = InstanceType<typeof Database>;
+export const MIGRATIONS_TABLE = '__drizzle_migrations';
+export const MIGRATIONS_SCHEMA = 'drizzle';
 
 /**
  * Locate the checked-in generated migrations (apps/api/drizzle) across both
@@ -62,15 +50,8 @@ function resolveMigrationsFolder(): string {
 /** Checked-in generated migrations (apps/api/drizzle). */
 export const MIGRATIONS_FOLDER = resolveMigrationsFolder();
 
-/**
- * Byte-identical to the DDL drizzle-orm's SQLite dialect creates, so stamped
- * and runner-created bookkeeping tables are indistinguishable.
- */
-const MIGRATIONS_TABLE_DDL =
-  `CREATE TABLE IF NOT EXISTS "${MIGRATIONS_TABLE}" (id SERIAL PRIMARY KEY, hash text NOT NULL, created_at numeric)`;
-
 export interface MigrationResult {
-  /** Migration tags adopted (verified equal to the existing schema, not executed). */
+  /** Reserved for future verified-adoption support; always empty for Postgres. */
   stamped: string[];
   /** Number of migrations newly applied by the runner. */
   appliedCount: number;
@@ -78,115 +59,79 @@ export interface MigrationResult {
   totalApplied: number;
 }
 
-function countTrackedMigrations(db: SqliteDb): number {
-  const row = db
-    .prepare(
-      `SELECT name FROM sqlite_master WHERE type = 'table' AND name = '${MIGRATIONS_TABLE}'`
-    )
-    .get();
-  if (!row) return 0;
-  const result = db.prepare(`SELECT COUNT(*) AS count FROM "${MIGRATIONS_TABLE}"`).get() as {
-    count: number;
-  };
-  return result.count;
+type Row = Record<string, unknown>;
+
+async function queryRows(database: OrbitGuardDb, statement: string): Promise<Row[]> {
+  const result = (await database.execute(sql.raw(statement))) as unknown;
+  if (Array.isArray(result)) return result as Row[];
+  if (result && typeof result === 'object' && Array.isArray((result as { rows?: unknown }).rows)) {
+    return (result as { rows: Row[] }).rows;
+  }
+  return [];
+}
+
+async function tableExists(database: OrbitGuardDb, schema: string, table: string): Promise<boolean> {
+  const rows = await queryRows(
+    database,
+    `SELECT 1 AS present FROM information_schema.tables WHERE table_schema = '${schema}' AND table_name = '${table}' LIMIT 1`
+  );
+  return rows.length > 0;
+}
+
+async function countTrackedMigrations(database: OrbitGuardDb): Promise<number> {
+  if (!(await tableExists(database, MIGRATIONS_SCHEMA, MIGRATIONS_TABLE))) return 0;
+  const rows = await queryRows(
+    database,
+    `SELECT COUNT(*)::int AS count FROM "${MIGRATIONS_SCHEMA}"."${MIGRATIONS_TABLE}"`
+  );
+  return Number(rows[0]?.count ?? 0);
+}
+
+async function listAppTables(database: OrbitGuardDb): Promise<string[]> {
+  const rows = await queryRows(
+    database,
+    `SELECT table_name AS name FROM information_schema.tables WHERE table_schema = 'public' AND table_type = 'BASE TABLE' AND table_name <> '${MIGRATIONS_TABLE}' ORDER BY table_name`
+  );
+  return rows.map((row) => String(row['name']));
 }
 
 /**
- * Verify an untracked but populated database against the generated migration
- * history and stamp the deepest exactly-matching state. Throws when the
- * existing schema matches no known migration state.
+ * Apply all pending checked-in migrations to `db`. Safe to call repeatedly:
+ * applied migrations are tracked and never re-executed. An untracked but
+ * populated database is refused by the underlying DDL rather than stamped.
  */
-function migrationTags(migrationsFolder: string): string[] {
-  const journal = JSON.parse(
-    readFileSync(resolve(migrationsFolder, 'meta', '_journal.json'), 'utf8')
-  ) as { entries: Array<{ tag: string }> };
-  return journal.entries.map((entry) => entry.tag);
-}
-
-function adoptExistingDatabase(
-  db: InstanceType<typeof Database>,
-  migrationsFolder: string,
-  migrations: ReturnType<typeof readMigrationFiles>
-): string[] {
-  const existingFingerprint = schemaFingerprint(db);
-  const appTables = listAppTables(db);
-
-  // Replay each migration on a scratch in-memory database and fingerprint the
-  // schema after every step.
-  const scratch: SqliteDb = new Database(':memory:');
-  scratch.pragma('foreign_keys = ON');
-
-  let deepestMatch = -1;
-  try {
-    for (let k = 0; k < migrations.length; k += 1) {
-      for (const statement of migrations[k]!.sql) {
-        const trimmed = statement.trim();
-        if (trimmed.length > 0) scratch.exec(trimmed);
-      }
-      if (schemaFingerprint(scratch) === existingFingerprint) {
-        deepestMatch = k;
-      }
-    }
-  } finally {
-    scratch.close();
-  }
-
-  if (deepestMatch === -1) {
-    throw new Error(
-      `Migration refused: the existing database (${appTables.length} application tables: ` +
-        `${appTables.join(', ') || 'none'}) does not match any known migration state. ` +
-        `Refusing to guess. Restore from a known schema, or reconcile manually.`
-    );
-  }
-
-  const stamped: string[] = [];
-  const tags = migrationTags(migrationsFolder);
-  db.exec('BEGIN IMMEDIATE');
-  try {
-    db.exec(MIGRATIONS_TABLE_DDL);
-    const insert = db.prepare(
-      `INSERT INTO "${MIGRATIONS_TABLE}" ("hash", "created_at") VALUES (?, ?)`
-    );
-    for (let k = 0; k <= deepestMatch; k += 1) {
-      const migration = migrations[k]!;
-      insert.run(migration.hash, migration.folderMillis);
-      stamped.push(tags[k] ?? String(k));
-    }
-    db.exec('COMMIT');
-  } catch (error) {
-    db.exec('ROLLBACK');
-    throw error;
-  }
-  return stamped;
-}
-
-/**
- * Apply all pending checked-in migrations to `db` (a raw better-sqlite3
- * connection). Safe to call repeatedly: applied migrations are tracked and
- * never re-executed. Pre-migration databases are adopted only after their
- * schema is verified to match a known migration state exactly.
- */
-export function migrateDatabase(
-  db: SqliteDb,
+export async function migrateDatabase(
+  db: OrbitGuardDb,
   options: { migrationsFolder?: string } = {}
-): MigrationResult {
+): Promise<MigrationResult> {
   const migrationsFolder = options.migrationsFolder ?? MIGRATIONS_FOLDER;
-  const migrations = readMigrationFiles({ migrationsFolder });
 
-  const tracked = countTrackedMigrations(db);
-  let stamped: string[] = [];
-  if (tracked === 0 && listAppTables(db).length > 0) {
-    // Untracked but populated database: verify, then adopt.
-    stamped = adoptExistingDatabase(db, migrationsFolder, migrations);
+  const before = await countTrackedMigrations(db);
+  if (before === 0 && (await listAppTables(db)).length > 0) {
+    throw new Error(
+      'Migration refused: the database contains application tables but no ' +
+      '__drizzle_migrations bookkeeping. Refusing to guess; restore a fresh ' +
+      'database or reconcile the schema manually.'
+    );
   }
 
-  const before = countTrackedMigrations(db);
-  migrate(drizzle(db), { migrationsFolder });
-  const after = countTrackedMigrations(db);
+  if (getDatabaseKind() === 'neon') {
+    await migrateNeon(db as unknown as NeonDatabase<typeof schema>, { migrationsFolder });
+  } else {
+    await migratePglite(db as unknown as PgliteDatabase<typeof schema>, { migrationsFolder });
+  }
 
+  const after = await countTrackedMigrations(db);
   return {
-    stamped,
+    stamped: [],
     appliedCount: after - before,
     totalApplied: after,
   };
 }
+
+/** Exposed for migration tests: migration count and application table names. */
+export const migrationInternals = {
+  countTrackedMigrations,
+  listAppTables,
+  tableExists,
+};

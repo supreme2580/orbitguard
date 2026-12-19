@@ -224,38 +224,40 @@ orbitguard/
 pnpm install
 cp .env.example .env
 pnpm rotate:testnet        # or setup:testnet: fresh testnet identity, Friendbot XLM, USDC trustline + swap
-pnpm db:migrate            # create/upgrade the SQLite database from checked-in migrations
+pnpm db:migrate            # create/upgrade the local PGlite database from checked-in migrations
 pnpm dev                   # API on :4000, web on :5173 (run `pnpm --filter @orbitguard/web dev` if not using root dev)
 ```
 
 ### Database and migrations
 
-- **Authoritative schema:** `apps/api/src/db/schema.ts` (Drizzle ORM declarations). All tables,
-  columns, defaults, foreign keys, indexes, and unique constraints live there — nowhere else.
+- **Authoritative schema:** `apps/api/src/db/schema.ts` (Drizzle ORM PostgreSQL declarations).
+  All tables, columns, defaults, foreign keys, indexes, and unique constraints live there —
+  nowhere else.
+- **Production store:** Neon Postgres. Vercel/serverless requires a Postgres `DATABASE_URL`;
+  there is no `/tmp` SQLite fallback and no ephemeral local-file fallback on serverless.
+- **Local development/tests:** PGlite, an in-process PostgreSQL. Local development defaults to
+  `pglite:./data/orbitguard.pglite`; tests always use an isolated in-memory PGlite instance.
 - **Versioned migrations:** generated from schema changes with `pnpm db:generate`
-  (`drizzle-kit generate`) into `apps/api/drizzle/` (SQL files + journal + snapshots — checked in).
+  (`drizzle-kit generate`, dialect `postgresql`) into `apps/api/drizzle/` (SQL files + journal +
+  snapshots — checked in).
 - **Applying migrations:** `pnpm db:migrate`. Applied versions are tracked in the
-  `__drizzle_migrations` table; completed migrations never re-run. The API also runs the same
-  tracked migration check at startup, so a fresh clone works after `pnpm db:migrate` (or even
-  without it — startup migrates idempotently).
-- **Existing databases:** pre-migration databases (created by the historical push script) are
-  adopted only after their schema is *structurally verified* to match a known migration state
-  (normalized column/default/uniqueness/index/FK fingerprint). If it matches no known state,
-  migration refuses to run rather than guessing. Data is never dropped or rewritten by adoption.
-- **Tests:** initialize isolated in-memory SQLite databases with the *same* checked-in migrations
+  `drizzle.__drizzle_migrations` table; completed migrations never re-run. The API also runs the
+  same tracked migration check at startup, so a fresh database works without a manual step.
+- **Unknown databases:** a database that contains application tables but no migration bookkeeping
+  is refused rather than blindly stamped. Data is never dropped or rewritten by migration.
+- **Tests:** initialize isolated in-memory PGlite databases with the *same* checked-in migrations
   (`src/test/setup.ts` calls the same `migrateDatabase()`). No hand-written schema DDL exists in
-  test setup or any push script; `src/db/migrations.test.ts` proves fresh, legacy-upgraded, and
-  idempotent-migration databases all reach one identical schema.
-- **Obsolete structures:** the legacy deterministic-mode `agent_mode` columns were removed via
-  migration `0002_drop_legacy_agent_mode`.
+  test setup or any push script; `src/db/migrations.test.ts` proves fresh, idempotent, and
+  refused-untracked databases behave correctly and that the shared test schema is
+  migration-identical to a fresh one.
 
 ### Environment variables
 
 | Variable | Purpose | Example (safe) |
 |---|---|---|
 | `NODE_ENV` | runtime mode | `development` |
-| `API_PORT` / `WEB_ORIGIN` | API port / frontend origin | `4000` / `http://localhost:5173` |
-| `DATABASE_URL` | SQLite file | `file:./data/orbitguard.sqlite` |
+| `API_PORT` / `WEB_ORIGIN` | API port / allowed frontend origin(s), comma-separated | `4000` / `http://localhost:5173` |
+| `DATABASE_URL` | Local PGlite path or Postgres (Neon) URL; serverless requires Postgres | `pglite:./data/orbitguard.pglite` |
 | `STELLAR_NETWORK` | network, testnet-only literal | `stellar:testnet` |
 | `STELLAR_SECRET_KEY` | **server-only** payer secret | (generate; never commit) |
 | `STELLAR_RPC_URL` / `STELLAR_HORIZON_URL` | Soroban RPC / Horizon | `https://soroban-testnet.stellar.org` / `https://horizon-testnet.stellar.org` |
@@ -307,7 +309,7 @@ the demo-wallet and all read/public flows work without cookies.
 ## Testing
 
 ```bash
-pnpm test           # 136 unit/integration tests, fully mocked, no network
+pnpm test           # 134 unit/integration tests, fully mocked, no network
 pnpm test:e2e       # 48 Playwright browser tests (3 projections), mocked API + mock wallet; no payments
 pnpm check          # lint + typecheck + test + build (must exit 0)
 pnpm test:testnet   # OPT-IN live Testnet spend (ENABLE_TESTNET_SPEND=true, tiny cap)

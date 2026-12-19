@@ -1,26 +1,12 @@
 {
   "version": "7",
-  "dialect": "sqlite",
+  "dialect": "postgresql",
   "entries": [
     {
       "idx": 0,
-      "version": "6",
-      "when": 1797606410934,
-      "tag": "0000_baseline",
-      "breakpoints": true
-    },
-    {
-      "idx": 1,
-      "version": "6",
-      "when": 1797606411615,
-      "tag": "0001_add_wallet_and_payload_columns",
-      "breakpoints": true
-    },
-    {
-      "idx": 2,
-      "version": "6",
-      "when": 1797606877162,
-      "tag": "0002_drop_legacy_agent_mode",
+      "version": "7",
+      "when": 1797682647363,
+      "tag": "0000_peaceful_violations",
       "breakpoints": true
     }
   ]

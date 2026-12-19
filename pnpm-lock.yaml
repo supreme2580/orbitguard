@@ -20,6 +20,9 @@ importers:
 
   apps/api:
     dependencies:
+      '@electric-sql/pglite':
+        specifier: ^0.6.3
+        version: 0.6.3
       '@fastify/cookie':
         specifier: ^9.3.0
         version: 9.4.0
@@ -32,6 +35,9 @@ importers:
       '@fastify/session':
         specifier: ^10.8.0
         version: 10.9.0
+      '@neondatabase/serverless':
+        specifier: ^1.2.2
+        version: 1.2.2
       '@orbitguard/shared':
         specifier: workspace:*
         version: link:../../packages/shared
@@ -47,15 +53,12 @@ importers:
       '@x402/stellar':
         specifier: ^2.34.0
         version: 2.34.0
-      better-sqlite3:
-        specifier: ^13.2.0
-        version: 13.2.0
       dotenv:
         specifier: ^16.4.0
         version: 16.6.1
       drizzle-orm:
         specifier: ^0.33.0
-        version: 0.33.0(@types/better-sqlite3@7.6.13)(@types/react@18.3.33)(better-sqlite3@13.2.0)(react@18.3.1)
+        version: 0.33.0(@electric-sql/pglite@0.6.3)(@neondatabase/serverless@1.2.2)(@types/better-sqlite3@7.6.13)(@types/react@18.3.33)(better-sqlite3@13.2.0)(react@18.3.1)
       fastify:
         specifier: ^4.28.0
         version: 4.29.1
@@ -75,9 +78,6 @@ importers:
       '@eslint/js':
         specifier: ^9.0.0
         version: 9.39.5
-      '@types/better-sqlite3':
-        specifier: ^7.6.0
-        version: 7.6.13
       '@types/node':
         specifier: ^22.0.0
         version: 22.20.8
@@ -354,6 +354,9 @@ packages:
 
   '@drizzle-team/brocli@0.10.2':
     resolution: {integrity: sha512-z33Il7l5dKjUgGULTqBsQBQwckHh5AbIuxhdsIxDDiZAzBOrZO6q9ogcWC65kU382AfynTfgNumVcNIjuIua6w==}
+
+  '@electric-sql/pglite@0.6.3':
+    resolution: {integrity: sha512-iTCYXXUbH81ZxLZ2A79/pOSpVfPlP2lzxmWSCKTfvI6C6MoXuouHPl/PJwSPbvdq9YzJX+Vqp0SmsmykrUAYOQ==}
 
   '@esbuild-kit/core-utils@3.3.2':
     resolution: {integrity: sha512-sPRAnw9CdSsRmEtnsl2WXWdyquogVpB3yZ3dgwJfe8zrOzTsV7cJvmwrKVa+0ma5BoiGJ+BoqkMvawbayKUsqQ==}
@@ -1040,6 +1043,10 @@ packages:
   '@lukeed/ms@2.0.2':
     resolution: {integrity: sha512-9I2Zn6+NJLfaGoz9jN3lpwDgAYvfGeNYdbAIjJOqzs4Tpc+VU3Jqq4IofSUBKajiDS8k9fZIg18/z13mpk1bsA==}
     engines: {node: '>=8'}
+
+  '@neondatabase/serverless@1.2.2':
+    resolution: {integrity: sha512-Zkq+/V9o34IKntqe8c0JMjxQ+MLF/t695x4IXHMKchHk/rn8rqpC1oZ3qouh1UFMDr/nRlrCtSlcsaxTmeclJg==}
+    engines: {node: '>=19.0.0'}
 
   '@noble/ed25519@3.3.0':
     resolution: {integrity: sha512-cnL66ozGwxl0KJqFXpcJ4xqsdl0wlYhqRFqcBlq4rqc/OTJKA6iTW/X9zk1gw1k2OBS+n2ItflVn7+MoiKRYjA==}
@@ -3748,6 +3755,8 @@ snapshots:
 
   '@drizzle-team/brocli@0.10.2': {}
 
+  '@electric-sql/pglite@0.6.3': {}
+
   '@esbuild-kit/core-utils@3.3.2':
     dependencies:
       esbuild: 0.18.20
@@ -4166,6 +4175,8 @@ snapshots:
 
   '@lukeed/ms@2.0.2': {}
 
+  '@neondatabase/serverless@1.2.2': {}
+
   '@noble/ed25519@3.3.0': {}
 
   '@noble/hashes@2.5.0': {}
@@ -4352,6 +4363,7 @@ snapshots:
   '@types/better-sqlite3@7.6.13':
     dependencies:
       '@types/node': 22.20.8
+    optional: true
 
   '@types/debug@4.1.13':
     dependencies:
@@ -4738,6 +4750,7 @@ snapshots:
   better-sqlite3@13.2.0:
     dependencies:
       node-addon-api: 8.9.2
+    optional: true
 
   bignumber.js@11.1.5: {}
 
@@ -4958,8 +4971,10 @@ snapshots:
     transitivePeerDependencies:
       - supports-color
 
-  drizzle-orm@0.33.0(@types/better-sqlite3@7.6.13)(@types/react@18.3.33)(better-sqlite3@13.2.0)(react@18.3.1):
+  drizzle-orm@0.33.0(@electric-sql/pglite@0.6.3)(@neondatabase/serverless@1.2.2)(@types/better-sqlite3@7.6.13)(@types/react@18.3.33)(better-sqlite3@13.2.0)(react@18.3.1):
     optionalDependencies:
+      '@electric-sql/pglite': 0.6.3
+      '@neondatabase/serverless': 1.2.2
       '@types/better-sqlite3': 7.6.13
       '@types/react': 18.3.33
       better-sqlite3: 13.2.0
@@ -6148,7 +6163,8 @@ snapshots:
 
   natural-compare@1.4.0: {}
 
-  node-addon-api@8.9.2: {}
+  node-addon-api@8.9.2:
+    optional: true
 
   node-exports-info@1.6.2:
     dependencies:
