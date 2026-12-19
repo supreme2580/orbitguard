@@ -5,19 +5,19 @@
   "main": "./dist/src/server.js",
   "types": "./dist/server.d.ts",
   "scripts": {
-    "dev": "tsx watch src/server.ts",
-    "build": "tsc",
+    "dev": "pnpm --filter @orbitguard/shared build && tsx watch src/server.ts",
+    "build": "pnpm --filter @orbitguard/shared build && tsc",
     "start": "node dist/src/server.js",
     "lint": "eslint src --ext .ts",
-    "typecheck": "tsc --noEmit",
-    "test": "vitest run",
-    "test:testnet": "vitest run --config vitest.testnet.config.ts",
+    "typecheck": "pnpm --filter @orbitguard/shared build && tsc --noEmit",
+    "test": "pnpm --filter @orbitguard/shared build && vitest run",
+    "test:testnet": "pnpm --filter @orbitguard/shared build && vitest run --config vitest.testnet.config.ts",
     "db:studio": "tsx src/db/studio.ts",
     "db:generate": "drizzle-kit generate",
-    "db:migrate": "tsx src/db/migrate-cli.ts",
-    "setup:testnet": "tsx scripts/setup-testnet.ts",
-    "rotate:testnet": "tsx scripts/rotate-testnet-identity.ts",
-    "check-testnet": "tsx scripts/check-testnet.ts"
+    "db:migrate": "pnpm --filter @orbitguard/shared build && tsx src/db/migrate-cli.ts",
+    "setup:testnet": "pnpm --filter @orbitguard/shared build && tsx scripts/setup-testnet.ts",
+    "rotate:testnet": "pnpm --filter @orbitguard/shared build && tsx scripts/rotate-testnet-identity.ts",
+    "check-testnet": "pnpm --filter @orbitguard/shared build && tsx scripts/check-testnet.ts"
   },
   "dependencies": {
     "@orbitguard/shared": "workspace:*",
