@@ -359,6 +359,14 @@ sqlite3 apps/api/data/orbitguard.sqlite ".backup ~/orbitguard-backups/orbitguard
 - **Verification:** `pnpm check` green (134 unit tests, lint, typecheck, build);
   `pnpm test:e2e` 48/48. Local `vercel build` produces a `nodejs24.x` function containing the
   Neon driver, PGlite, Drizzle and the checked-in PostgreSQL migrations.
+- **Live production verification (`8d553fe`):** deployment `dpl_CuaA1AGGdLNQQDNBiNRJwDvJr9ra`
+  returns HTTP 200 for `/api/health`, `/api/services` and `/api/ai/provider`; logs show
+  `Environment: production`, the allowlisted Web Origins, structured Pino logs and no
+  `ERR_REQUIRE_ESM`, `pino-pretty`, or database-path error. The Neon database contains the eight
+  application tables and one tracked PostgreSQL migration. A temporary draft mission was created
+  and read back through the API to prove durable writes, then removed. CORS allows the configured
+  origins and omits `Access-Control-Allow-Origin` for an unlisted origin. The function runs with
+  `timeout: 300` on `nodejs24.x`.
 
 ## Evidence of Hackathon Work
 All code written during the hackathon period. Commit history shows progressive implementation.
