@@ -4,6 +4,14 @@
     "module": "NodeNext",
     "moduleResolution": "NodeNext",
     "lib": ["ES2022"],
+    // Deterministic global type scope: auto-include ONLY @types/node. Some
+    // build environments contribute stray @types packages through ancestor
+    // node_modules/@types directories, and @types/node's global `Response`
+    // guard (`typeof globalThis extends { onmessage: any } ? {} : ...`)
+    // collapses to an empty type when anything declares a global
+    // `onmessage`. Pinning types removes that entire failure class; the
+    // fetch surface is additionally typed explicitly in src/utils/fetch.ts.
+    "types": ["node"],
     "declaration": true,
     "declarationMap": true,
     "strict": true,

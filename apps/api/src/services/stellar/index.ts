@@ -8,6 +8,7 @@
 import { Keypair, Horizon, Networks, TransactionBuilder, Operation, Asset } from '@stellar/stellar-sdk';
 import { config } from '../../config';
 import { formatUSDC, parseUSDC, StellarAddressSchema, StellarTxHashSchema } from '@orbitguard/shared';
+import { orbitFetch } from '../../utils/fetch';
 
 // Testnet USDC Classic Issuer (for trustline)
 export const TESTNET_USDC_ISSUER = 'GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5';
@@ -63,7 +64,7 @@ export function generateTestnetKeypair(): { publicKey: string; secretKey: string
  * Fund account with Friendbot
  */
 export async function fundWithFriendbot(publicKey: string): Promise<void> {
-  const response = await fetch(`https://friendbot.stellar.org/?addr=${encodeURIComponent(publicKey)}`);
+  const response = await orbitFetch(`https://friendbot.stellar.org/?addr=${encodeURIComponent(publicKey)}`);
   if (!response.ok) {
     const error = await response.text();
     throw new Error(`Friendbot funding failed: ${error}`);

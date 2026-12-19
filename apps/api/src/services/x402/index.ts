@@ -52,6 +52,11 @@ import {
   X402_SCHEME_EXACT,
 } from '@orbitguard/shared';
 import { getTestnetUSDCSAC, lookupTransaction } from '../stellar';
+import {
+  orbitFetch,
+  type FetchLikeInit,
+  type FetchLikeResponse,
+} from '../../utils/fetch';
 
 // Re-export for callers that import PaymentChallenge type from here historically
 export type { PaymentChallenge };
@@ -444,7 +449,7 @@ async function evaluatePolicy(
 // ============================================================================
 
 /** Read a response body once, tolerating empty or invalid bodies. */
-async function readBodyText(response: Response): Promise<string> {
+async function readBodyText(response: FetchLikeResponse): Promise<string> {
   try {
     return await response.text();
   } catch {
@@ -467,7 +472,7 @@ export interface ExtractedChallenge {
  *   by policy BEFORE signing, and an unrecognised body can never be mistaken for
  *   purchased data.
  */
-function extractChallenge(response: Response, bodyText: string): ExtractedChallenge | null {
+function extractChallenge(response: FetchLikeResponse, bodyText: string): ExtractedChallenge | null {
   if (response.status === 402) {
     const header =
       response.headers.get('PAYMENT-REQUIRED') || response.headers.get('X-PAYMENT');
@@ -962,7 +967,7 @@ export async function executeGuardedPayment(
     options.resourceType === 'mcp'
       ? 'application/json, text/event-stream'
       : 'application/json';
-  const init: RequestInit = {
+  const init: FetchLikeInit = {
     method: options.httpMethod,
     headers: {
       'Content-Type': 'application/json',
@@ -974,7 +979,7 @@ export async function executeGuardedPayment(
   };
 
   try {
-    const firstResponse = await fetch(url, init);
+    const firstResponse = await orbitFetch(url, init);
     const firstText = await readBodyText(firstResponse);
     const challenge = extractChallenge(firstResponse, firstText);
 
@@ -991,13 +996,13 @@ export async function executeGuardedPayment(
         // Official x402 MCP transport: the payment rides in the JSON-RPC call's
         // params._meta["x402/payment"] (not an HTTP header), and settlement
         // returns in the result's _meta["x402/payment-response"].
-        response = await fetch(url, {
+        response = await orbitFetch(url, {
           ...init,
           body: JSON.stringify(withMcpPaymentMeta(options.body, paymentPayload)),
         });
       } else {
         const signatureHeader = encodePaymentSignatureHeader(paymentPayload);
-        response = await fetch(url, {
+        response = await orbitFetch(url, {
           ...init,
           headers: {
             ...(init.headers as Record<string, string>),

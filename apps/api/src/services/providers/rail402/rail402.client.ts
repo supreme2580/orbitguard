@@ -15,6 +15,7 @@
  */
 
 import type { z } from 'zod';
+import { orbitFetch, type FetchLikeResponse } from '../../../utils/fetch';
 import {
   Rail402HealthSchema,
   Rail402ReadySchema,
@@ -134,9 +135,9 @@ export class Rail402Client {
 
   private async get<T>(pathWithQuery: string, schema: z.ZodType<T>): Promise<T> {
     const url = `${this.baseUrl}${pathWithQuery}`;
-    let response: Response;
+    let response: FetchLikeResponse;
     try {
-      response = await fetch(url, {
+      response = await orbitFetch(url, {
         method: 'GET',
         headers: { Accept: 'application/json' },
         signal: AbortSignal.timeout(this.timeoutMs),

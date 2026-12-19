@@ -7,6 +7,7 @@
 
 import { z } from 'zod';
 import { config } from '../../config';
+import { orbitFetch } from '../../utils/fetch';
 
 export interface NemotronMessage {
   role: 'system' | 'user' | 'assistant' | 'tool';
@@ -188,7 +189,7 @@ export class NemotronClient {
       extra_body: options.extraBody,
     };
 
-    const response = await fetch(`${this.baseUrl}/chat/completions`, {
+    const response = await orbitFetch(`${this.baseUrl}/chat/completions`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -249,7 +250,7 @@ export class NemotronClient {
     const timeoutId = setTimeout(() => controller.abort(), this.timeoutMs);
 
     try {
-      const response = await fetch(`${this.baseUrl}${path}`, {
+      const response = await orbitFetch(`${this.baseUrl}${path}`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
