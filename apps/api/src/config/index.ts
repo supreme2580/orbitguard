@@ -69,8 +69,7 @@ const EnvSchema = z.object({
   LLM_API_KEY: optionalString,
   LLM_MODEL: optionalString,
 
-  // Hosted demo protection
-  DEMO_ACCESS_PASSWORD: optionalString,
+  // Session cookie signing
   SESSION_SECRET: z.preprocess(emptyToUndefined, z.string().min(32).optional()),
 });
 
@@ -166,7 +165,6 @@ export const config = {
   get llmBaseUrl() { return getEnv().LLM_BASE_URL; },
   get llmApiKey() { return getEnv().LLM_API_KEY; },
   get llmModel() { return getEnv().LLM_MODEL; },
-  get demoAccessPassword() { return getEnv().DEMO_ACCESS_PASSWORD; },
   get sessionSecret() {
     const secret = getEnv().SESSION_SECRET;
     if (secret && secret.length >= 32) return secret;

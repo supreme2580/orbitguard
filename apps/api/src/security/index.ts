@@ -4,7 +4,6 @@
  * Rate limiting, CSRF protection, session management, and input validation.
  */
 
-import { config } from '../config';
 import { generateId } from '../db';
 
 // ============================================================================
@@ -111,11 +110,6 @@ export function getSession(sessionId: string): typeof sessions extends Map<strin
 
 export function destroySession(sessionId: string): void {
   sessions.delete(sessionId);
-}
-
-export function requireDemoAuth(password?: string): boolean {
-  if (!config.demoAccessPassword) return true; // No password configured = open
-  return password === config.demoAccessPassword;
 }
 
 // ============================================================================
