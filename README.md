@@ -300,9 +300,12 @@ The frontend resolves its API base from the build-time variable
 - **Temporary override** (e.g. developing the local frontend against the
   deployed API):
   `VITE_API_BASE_URL=https://orbitguard-theta.vercel.app/api pnpm --filter @orbitguard/web dev`
+- **Deployed frontend:** `https://orbitguard-web-nine.vercel.app` (Vercel project
+  `orbitguard-web`). It is built with the production API base above.
 
 The deployed API must allow the frontend's origin via its `WEB_ORIGIN` CORS
-setting. Note: cookie-bound flows (personal-wallet session + signing bridge)
+setting. The production API currently allows the deployed frontend origins and
+local development. Note: cookie-bound flows (personal-wallet session + signing bridge)
 require cross-site cookies when the frontend and API are on different sites;
 the demo-wallet and all read/public flows work without cookies.
 
@@ -364,6 +367,9 @@ the live Rail402 demo seller from the rotated payer
   catalog itself is multi-network by design upstream.
 - The recorded settlements below predate the Nemotron-only runtime; they prove the payment boundary,
   not a completed live agentic run with tool traces.
+- **Vercel function duration:** the deployed API runs as a single Vercel Function with a 300-second
+  maximum on the current plan. Long agentic missions can be cut off by the platform. Raising this
+  requires a Vercel plan upgrade or moving mission execution to an async/background job design.
 
 ## Provider migration evidence
 

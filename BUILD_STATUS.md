@@ -368,6 +368,24 @@ sqlite3 apps/api/data/orbitguard.sqlite ".backup ~/orbitguard-backups/orbitguard
   origins and omits `Access-Control-Allow-Origin` for an unlisted origin. The function runs with
   `timeout: 300` on `nodejs24.x`.
 
+## Pass 7 (2026-12-19): deploy the frontend and document the duration caveat
+
+- **Frontend deployed:** created Vercel project `orbitguard-web` and deployed the React/Vite app
+  to `https://orbitguard-web-nine.vercel.app` (deployment
+  `dpl_upMCAKmfFzQnvu3hen7CyCqXMkct`). The production bundle embeds
+  `VITE_API_BASE_URL=https://orbitguard-theta.vercel.app/api`.
+- **Monorepo build:** the web project installs from the repository root and runs
+  `pnpm --filter @orbitguard/shared build && pnpm --filter @orbitguard/web build`, emitting
+  `apps/web/dist`.
+- **CORS updated:** the API production `WEB_ORIGIN` allowlist now includes the deployed frontend
+  origins (`orbitguard-web-nine.vercel.app` and
+  `orbitguard-web-victor-omorogbes-projects.vercel.app`) plus local development and the API
+  origins. Verified allowed origins receive `Access-Control-Allow-Origin`; an unlisted origin does
+  not. The API was redeployed as `dpl_CQWFR5BsyHJJq97oyHa1UQx1F5mn`.
+- **README caveat:** documented that the API runs as a single Vercel Function with a 300-second
+  maximum on the current plan, so long agentic missions can be cut off unless the plan is upgraded
+  or mission execution moves to an async/background job design.
+
 ## Evidence of Hackathon Work
 All code written during the hackathon period. Commit history shows progressive implementation.
 Repository: https://github.com/supreme2580/orbitguard
