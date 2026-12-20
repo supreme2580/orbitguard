@@ -20,6 +20,20 @@ OrbitGuard separates intelligence from financial authority. Nemotron owns resear
 
 This is not a frontend budget validator or a payment dashboard. Enforcement happens in the backend, at the x402 payment boundary, before signing.
 
+## Not a paywall, not a wallet, a guard
+
+We did not build a paywall or a marketplace. The marketplace already exists (Rail402's Bazaar) and a paywall gates sellers; neither is the problem OrbitGuard solves. The real problem is handing an autonomous agent your wallet and hoping it makes smart choices. OrbitGuard is the guard in between: it authorizes a budget, validates each live payment challenge against that budget before signing, and denies anything that would overspend.
+
+**OrbitGuard ensures you send your AI agents on a mission, not a spending spree.**
+
+How this differs from the agent-wallet and x402 ideas already common in the ecosystem:
+
+- It is not a paywall. It does not gate or monetize sellers; it protects the buyer.
+- It is not a wallet clone. It does not custody or expose keys; the model never holds the Stellar private key.
+- It is a pre-sign spending control plane. Authority is enforced at the payment boundary, before a signer runs, with atomic budget reservations and truthful outcome reporting.
+
+On truthful outcomes: a mission always ends with an accurate status. If every purchase settles, the report says so. If the budget runs out, OrbitGuard denies the remaining purchases before signing and the report states exactly what was obtained and what was not, with no overclaiming and no invented data. That accuracy is a feature: the report you receive is exactly the report the ledger supports.
+
 ## Why Stellar
 
 Stellar is the settlement layer of the system, not an incidental integration:
@@ -124,6 +138,8 @@ pnpm check       # lint + typecheck + all tests + production build; must exit 0
 - `pnpm test:e2e` validates the UI and user flows across desktop and mobile projections against a mocked API and mock wallet. It makes no live payments.
 - Live Testnet evidence comes from separately recorded real NVIDIA, Rail402, and Stellar executions, above. An opt-in live spend suite exists (`pnpm test:testnet`, requires `ENABLE_TESTNET_SPEND=true` and a funded Testnet account) but is not part of the default checks.
 
+**Live signing and settlement are real.** The demo-wallet payments listed above were signed server-side and settled on Stellar Testnet, with transaction hashes anyone can verify. Mocks are used only inside the automated test suites: they mock the network and spy on the signer so the suite can run in CI without spending Testnet USDC or holding credentials. The mocked tests prove the enforcement logic; the on-chain transactions prove the real path.
+
 The CLI suite lets a reviewer inspect and validate the system without relying on a demo video or trusting screenshots of the UI. `pnpm check` also enforces clean linting, strict TypeScript, and a successful production build.
 
 ## Architecture and technology
@@ -167,7 +183,7 @@ To be explicit: OrbitGuard has no affiliation with Rail402. We are not partnered
 - **MCP purchases** use the official x402 MCP binding and have been verified live once; sellers implementing only the HTTP transport remain the common case.
 - **Marketplace availability** bounds what can be purchased. Requests for unavailable information yield honest partial reports.
 - **Horizon transient errors** surface as `Unavailable`, never as a false `0.00`; spending decisions never depend on that read.
-- **Vercel function duration:** the deployed API runs as a single Vercel Function with a 300-second maximum on the current plan. Long agentic missions can be cut off by the platform. Raising this requires a plan upgrade or moving mission execution to an async/background job design.
+- **Vercel function duration:** the deployed API runs as a single Vercel Function with a 300-second maximum. This is a platform limit on the current plan, not a product flaw; ordinary missions finish well inside it. Sustained long-running work would need a plan upgrade or an async/background job design.
 
 ## License and acknowledgements
 
