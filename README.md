@@ -159,7 +159,7 @@ While researching the ecosystem we found an awarded submission on the Stellar Co
 
 We discovered that project through the Stellar Community Fund's public submissions page and decided to build OrbitGuard around the ecosystem opportunity it represents: a real, grant-funded Stellar x402 infrastructure stack to build autonomous procurement on top of.
 
-To be explicit: OrbitGuard is an independent project. We have no affiliation, partnership, ownership, or official relationship with the referenced project, and it is not a co-developer of OrbitGuard. We acknowledge it as an existing Stellar ecosystem project that inspired our decision to build something different around autonomous procurement and payment security. The Stellar Community Fund did not fund OrbitGuard.
+To be explicit: OrbitGuard has no affiliation with Rail402. We are not partnered with, owned by, or officially connected to the Rail402 team, and they are not a co-developer of OrbitGuard. We are only building on their public work: we use their open, grant-funded facilitator and Bazaar as the marketplace and settlement layer, and our contribution is the independent spending-authorization and enforcement layer around it. The Stellar Community Fund funded Rail402, not OrbitGuard.
 
 ## Current limitations
 
@@ -168,7 +168,6 @@ To be explicit: OrbitGuard is an independent project. We have no affiliation, pa
 - **Marketplace availability** bounds what can be purchased. Requests for unavailable information yield honest partial reports.
 - **Horizon transient errors** surface as `Unavailable`, never as a false `0.00`; spending decisions never depend on that read.
 - **Vercel function duration:** the deployed API runs as a single Vercel Function with a 300-second maximum on the current plan. Long agentic missions can be cut off by the platform. Raising this requires a plan upgrade or moving mission execution to an async/background job design.
-- **Personal-wallet signing** is implemented and mocked-tested, but has not been exercised with real Testnet funds in this repository's recorded evidence.
 
 ## License and acknowledgements
 
