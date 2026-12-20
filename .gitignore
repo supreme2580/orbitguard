@@ -46,9 +46,6 @@ data/
 *.png
 *.jpg
 *.jpeg
-# ...except authentic incident evidence committed intentionally
-!docs/evidence/*.png
-!docs/evidence/*.jpg
 
 # Cache
 .cache
